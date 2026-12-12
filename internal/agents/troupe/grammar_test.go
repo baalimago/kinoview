@@ -224,7 +224,7 @@ func TestParse_RejectsModel(t *testing.T) {
 		spec string
 		want string
 	}{
-		{"no bones no structure", `{}`, "at least one bone or one structural verb"},
+		{"no bones no structure", `{}`, "at least one bone, one structural verb or one solid"},
 		{"two roots", `{"bones":[{"id":"a","parent":null},{"id":"b","parent":null}]}`, "exactly one root"},
 		{"unknown parent", `{"bones":[{"id":"a","parent":null},{"id":"b","parent":"c"}]}`, "no such bone"},
 		{"parent cycle", `{"bones":[{"id":"a","parent":"b"},{"id":"b","parent":"a"}]}`, "cycle"},
@@ -508,7 +508,7 @@ func TestSTAGEMirrorsGrammar(t *testing.T) {
 			t.Errorf("STAGE.md does not mention the %s kind", kind)
 		}
 	}
-	for _, s := range []string{"reach", "look", "plant", "track", "linear", "ease-in-out", "band", "disc", "grid", "curve", "along", "noise", "tone", "sweep", "burst", "story_YYYYMMDDTHHMMSSZ"} {
+	for _, s := range []string{"reach", "look", "plant", "track", "linear", "ease-in-out", "band", "disc", "grid", "curve", "along", "noise", "tone", "sweep", "burst", "story_YYYYMMDDTHHMMSSZ", "fill", "radial", "ground", "horizon", "geometry", "quad", "box", "prism", "light", "atmosphere", "depthOfField"} {
 		if !strings.Contains(doc, s) {
 			t.Errorf("STAGE.md does not mention %q", s)
 		}
@@ -535,4 +535,194 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// TestParse_AcceptsFill pins the positive control of the gradient fill: a
+// linear and a radial fill both parse, beside the unchanged flat colour.
+func TestParse_AcceptsFill(t *testing.T) {
+	cases := []struct {
+		name  string
+		shape string
+	}{
+		{"flat colour", `{"type":"rect","w":1,"h":1,"color":"#3a7d44"}`},
+		{"linear fill", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":20,"stops":[{"at":0,"color":"#22304a"},{"at":1,"color":"#6d8fb8","opacity":0.8}]}}`},
+		{"radial fill", `{"type":"ellipse","w":2,"h":2,"fill":{"type":"radial","at":[0.35,0.3],"r":0.7,"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`},
+		{"fill on a path", `{"type":"path","points":[[0,0],[1,0],[1,1]],"fill":{"type":"linear","angle":0,"stops":[{"at":0,"color":"#ffffff"},{"at":0.5,"color":"#888888"},{"at":1,"color":"#000000"}]}}`},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := `{"bones":[{"id":"root","parent":null,"x":0,"y":0,"rot":0,"length":0}],"attachments":[{"id":"x","slot":"main","bone":"root","shape":` + tt.shape + `}],"skins":{"default":{"main":"x"}}}`
+			if _, _, err := Parse("models/leaf@1.json", []byte(envelope(KindModel, "leaf", 1, spec))); err != nil {
+				t.Fatalf("Parse() = %v, want a valid model", err)
+			}
+		})
+	}
+}
+
+// TestParse_RejectsFill pins the closed fill vocabulary: one authority for a
+// paint, an ascending stop list, and each fill type carrying only its own
+// fields.
+func TestParse_RejectsFill(t *testing.T) {
+	cases := []struct {
+		name string
+		spec string
+		want string
+	}{
+		{"colour and fill together", `{"type":"rect","w":1,"h":1,"color":"#ffffff","fill":{"type":"linear","angle":0,"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "exactly one of color or fill"},
+		{"neither colour nor fill", `{"type":"rect","w":1,"h":1}`, "exactly one of color or fill"},
+		{"one stop", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"stops":[{"at":0,"color":"#ffffff"}]}}`, "2 to 8 stops"},
+		{"nine stops", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"stops":[{"at":0,"color":"#ffffff"},{"at":0.1,"color":"#111111"},{"at":0.2,"color":"#222222"},{"at":0.3,"color":"#333333"},{"at":0.4,"color":"#444444"},{"at":0.5,"color":"#555555"},{"at":0.6,"color":"#666666"},{"at":0.7,"color":"#777777"},{"at":1,"color":"#888888"}]}}`, "2 to 8 stops"},
+		{"descending stops", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"stops":[{"at":1,"color":"#ffffff"},{"at":0,"color":"#000000"}]}}`, "ascending"},
+		{"repeated stop position", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"stops":[{"at":0.5,"color":"#ffffff"},{"at":0.5,"color":"#000000"}]}}`, "ascending"},
+		{"stop out of range", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"stops":[{"at":-0.1,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "0 to 1"},
+		{"bad stop colour", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"stops":[{"at":0,"color":"white"},{"at":1,"color":"#000000"}]}}`, "#rrggbb"},
+		{"stop opacity over one", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"stops":[{"at":0,"color":"#ffffff","opacity":1.5},{"at":1,"color":"#000000"}]}}`, "opacity"},
+		{"unknown fill type", `{"type":"rect","w":1,"h":1,"fill":{"type":"conic","stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "linear or radial"},
+		{"linear without angle", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "angle"},
+		{"linear with a centre", `{"type":"rect","w":1,"h":1,"fill":{"type":"linear","angle":0,"at":[0.5,0.5],"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "not a linear field"},
+		{"radial without centre", `{"type":"rect","w":1,"h":1,"fill":{"type":"radial","r":0.5,"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "at"},
+		{"radial without radius", `{"type":"rect","w":1,"h":1,"fill":{"type":"radial","at":[0.5,0.5],"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "r"},
+		{"radial with an angle", `{"type":"rect","w":1,"h":1,"fill":{"type":"radial","angle":20,"at":[0.5,0.5],"r":0.5,"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "not a radial field"},
+		{"radial centre out of the box", `{"type":"rect","w":1,"h":1,"fill":{"type":"radial","at":[1.5,0.5],"r":0.5,"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "at"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := `{"bones":[{"id":"root","parent":null,"x":0,"y":0,"rot":0,"length":0}],"attachments":[{"id":"x","slot":"main","bone":"root","shape":` + tt.spec + `}],"skins":{"default":{"main":"x"}}}`
+			assertRejects(t, "models/leaf@1.json", envelope(KindModel, "leaf", 1, spec), tt.want)
+		})
+	}
+}
+
+// TestParse_AcceptsSolids pins the 3D vocabulary: a quad, a box and a prism
+// each parse as a model's geometry — a set-only model needs no bone — and each
+// takes either paint.
+func TestParse_AcceptsSolids(t *testing.T) {
+	cases := []struct {
+		name   string
+		solids string
+	}{
+		{"quad", `[{"type":"quad","corners":[[-4,0,-4],[4,0,-4],[4,0,4],[-4,0,4]],"color":"#8899aa"}]`},
+		{"box", `[{"type":"box","at":[-4,0,-4],"size":[8,1,8],"fill":{"type":"linear","angle":90,"stops":[{"at":0,"color":"#202a3a"},{"at":1,"color":"#8899aa"}]}}]`},
+		{"prism", `[{"type":"prism","at":[0,-6,0],"r":2,"h":6,"sides":12,"color":"#708090"}]`},
+		{"solids beside a rig", `[{"type":"box","at":[0,-2,0],"size":[1,2,1],"color":"#708090"}]`},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := `{"geometry":` + tt.solids + `}`
+			if tt.name == "solids beside a rig" {
+				spec = `{"bones":[{"id":"root","parent":null,"x":0,"y":0,"rot":0,"length":0}],"geometry":` + tt.solids + `}`
+			}
+			if _, _, err := Parse("models/room@1.json", []byte(envelope(KindModel, "room", 1, spec))); err != nil {
+				t.Fatalf("Parse() = %v, want a valid model", err)
+			}
+		})
+	}
+}
+
+// TestParse_RejectsSolids pins the closed primitive vocabulary: each one
+// carries exactly its own fields, its paint has one authority, and its
+// dimensions are bounded.
+func TestParse_RejectsSolids(t *testing.T) {
+	cases := []struct {
+		name  string
+		solid string
+		want  string
+	}{
+		{"unknown primitive", `{"type":"sphere","color":"#ffffff"}`, "must be quad, box or prism"},
+		{"quad with three corners", `{"type":"quad","corners":[[0,0,0],[1,0,0],[1,1,0]],"color":"#ffffff"}`, "exactly 4 corners"},
+		{"quad with a size", `{"type":"quad","corners":[[0,0,0],[1,0,0],[1,1,0],[0,1,0]],"size":[1,1,1],"color":"#ffffff"}`, "not a quad field"},
+		{"colour and fill together", `{"type":"box","at":[0,0,0],"size":[1,1,1],"color":"#ffffff","fill":{"type":"linear","angle":0,"stops":[{"at":0,"color":"#ffffff"},{"at":1,"color":"#000000"}]}}`, "exactly one of color or fill"},
+		{"neither colour nor fill", `{"type":"box","at":[0,0,0],"size":[1,1,1]}`, "exactly one of color or fill"},
+		{"box without a size", `{"type":"box","at":[0,0,0],"color":"#ffffff"}`, "size"},
+		{"box without a corner", `{"type":"box","size":[1,1,1],"color":"#ffffff"}`, "at"},
+		{"box with a flat extent", `{"type":"box","at":[0,0,0],"size":[1,0,1],"color":"#ffffff"}`, "positive"},
+		{"prism with two sides", `{"type":"prism","at":[0,0,0],"r":1,"h":1,"sides":2,"color":"#ffffff"}`, "3 to 64"},
+		{"prism without a radius", `{"type":"prism","at":[0,0,0],"h":1,"sides":6,"color":"#ffffff"}`, "r: required"},
+		{"prism with a size", `{"type":"prism","at":[0,0,0],"r":1,"h":1,"sides":6,"size":[1,1,1],"color":"#ffffff"}`, "not a prism field"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := `{"geometry":[` + tt.solid + `]}`
+			assertRejects(t, "models/room@1.json", envelope(KindModel, "room", 1, spec), tt.want)
+		})
+	}
+}
+
+// TestParse_AcceptsCamera pins the two stage-level numbers the solids need: a
+// ground that states how far the at line lies, and a light and an atmosphere
+// that shade and haze what it projects, plus the focus that defocuses it.
+func TestParse_AcceptsCamera(t *testing.T) {
+	spec := `{"ground":{"horizon":0.42,"at":0.90,"scale":0.80,"z":2.5},` +
+		`"light":{"az":-35,"el":40,"ambient":0.35},` +
+		`"atmosphere":{"color":"#c8d4e0","density":0.12},` +
+		`"depthOfField":{"at":0.90,"range":1.2,"blur":2.5},` +
+		`"instances":[{"id":"cat","model":"cat@1","role":"actor","x":0.5,"y":0.90}],"timeline":[]}`
+	if _, _, err := Parse("plays/story_20260820T161500Z.json", []byte(envelope(KindPlay, "story_20260820T161500Z", 0, spec))); err != nil {
+		t.Fatalf("Parse() = %v, want a valid play", err)
+	}
+}
+
+// TestParse_RejectsCamera pins the ranges: a depth cannot be negative, a light
+// cannot rise past the zenith, and a haze cannot brighten.
+func TestParse_RejectsCamera(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{"negative depth", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80,"z":-1}`, "z"},
+		{"zenith past 90", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"light":{"az":0,"el":120,"ambient":0.3}`, "0 to 90"},
+		{"ambient over one", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"light":{"az":0,"el":40,"ambient":1.5}`, "0 to 1"},
+		{"haze without a colour", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"atmosphere":{"color":"grey","density":0.1}`, "#rrggbb"},
+		{"negative haze", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"atmosphere":{"color":"#c8d4e0","density":-0.1}`, "non-negative"},
+		{"focus without a ground", `"depthOfField":{"at":0.90,"range":1.2,"blur":2}`, "needs a ground"},
+		{"focus on the horizon", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"depthOfField":{"at":0.42,"range":1.2,"blur":2}`, "below the horizon"},
+		{"focus with no reach", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"depthOfField":{"at":0.90,"range":0,"blur":2}`, "range"},
+		{"focus past the blur cap", `"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"depthOfField":{"at":0.90,"range":1,"blur":40}`, "0 to 24"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := `{` + tt.extra + `,"instances":[{"id":"cat","model":"cat@1","role":"actor","scale":1}],"timeline":[]}`
+			assertRejects(t, "plays/story_20260820T161500Z.json", envelope(KindPlay, "story_20260820T161500Z", 0, spec), tt.want)
+		})
+	}
+}
+
+// TestParse_AcceptsGround pins the positive control of the ground plane: on a
+// grounded stage an actor names the feet line and no scale, and a backdrop that
+// floats above the floor keeps its own scale.
+func TestParse_AcceptsGround(t *testing.T) {
+	spec := `{"ground":{"horizon":0.42,"at":0.90,"scale":0.80},"instances":[{"id":"cat","model":"cat@1","role":"actor","x":0.5,"y":0.90},{"id":"sky","model":"sky@1","role":"backdrop","x":0.5,"y":0.2,"scale":1}],"timeline":[{"at":0,"on":"cat","clip":"walk@1"},{"at":0,"on":"cat","tween":{"to":{"y":0.78},"over":8000,"easing":"linear"}},{"at":0,"on":"sky","tween":{"to":{"x":0.6},"over":8000,"easing":"linear"}}]}`
+	if _, _, err := Parse("plays/story_20260820T161500Z.json", []byte(envelope(KindPlay, "story_20260820T161500Z", 0, spec))); err != nil {
+		t.Fatalf("Parse() = %v, want a valid grounded play", err)
+	}
+}
+
+// TestParse_RejectsGround pins the ground contract: one camera, one authority
+// for the scale, and a feet line the projection can reach.
+func TestParse_RejectsGround(t *testing.T) {
+	ground := `"ground":{"horizon":0.42,"at":0.90,"scale":0.80}`
+	inst := func(fields string) string {
+		return `"instances":[{"id":"cat","model":"cat@1","role":"actor"` + fields + `}]`
+	}
+	cases := []struct {
+		name string
+		spec string
+		want string
+	}{
+		{"floating instance with a zero scale", `{` + ground + `,` + inst(`,"x":0.5,"y":0.90,"scale":0`) + `,"timeline":[]}`, "scale"},
+		{"no feet line", `{` + ground + `,` + inst(`,"x":0.5`) + `,"timeline":[]}`, "y"},
+		{"feet on the horizon", `{` + ground + `,` + inst(`,"x":0.5,"y":0.42`) + `,"timeline":[]}`, "horizon"},
+		{"feet behind the horizon", `{` + ground + `,` + inst(`,"x":0.5,"y":0.10`) + `,"timeline":[]}`, "horizon"},
+		{"feet off the bottom edge", `{` + ground + `,` + inst(`,"x":0.5,"y":1.20`) + `,"timeline":[]}`, "1"},
+		{"horizon at the feet line", `{"ground":{"horizon":0.90,"at":0.90,"scale":0.8},` + inst(`,"x":0.5,"y":0.95`) + `,"timeline":[]}`, "at"},
+		{"negative camera scale", `{"ground":{"horizon":0.42,"at":0.90,"scale":-1},` + inst(`,"x":0.5,"y":0.90`) + `,"timeline":[]}`, "scale"},
+		{"tween writes the derived scale", `{` + ground + `,` + inst(`,"x":0.5,"y":0.90`) + `,"timeline":[{"at":0,"on":"cat","tween":{"to":{"y":0.78,"scale":1},"over":100,"easing":"linear"}}]}`, "scale"},
+		{"instance without scale or ground", `{` + inst(`,"x":0.5,"y":0.5`) + `,"timeline":[]}`, "scale"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			assertRejects(t, "plays/story_20260820T161500Z.json", envelope(KindPlay, "story_20260820T161500Z", 0, tt.spec), tt.want)
+		})
+	}
 }

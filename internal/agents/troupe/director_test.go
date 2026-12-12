@@ -131,6 +131,13 @@ func TestDirector_Prompt(t *testing.T) {
 		// A generation must not re-ship the previous performance behind a
 		// new set: the director reads the newest play and varies the motion.
 		"newest submitted", "same performance",
+		// The volume vocabulary travels with the prompt: the source checkout
+		// on the server is not updated by a deploy, so the note alone is not
+		// enough to reach a generation.
+		"fill", "ground", "never as a stack of flat bands",
+		// The depth vocabulary travels with it for the same reason: a room is
+		// geometry the engine projects, not a stack of flat shapes.
+		"geometry", "quad", "box", "prism", "light", "atmosphere", "depthOfField",
 	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)

@@ -10,10 +10,22 @@ import (
 func motionPlay(backdropScale float64, entries []TimelineEntry) PlaySpec {
 	return PlaySpec{
 		Instances: []PlayInstance{
-			{ID: "forest", Model: Ref("forest@1"), Role: "backdrop", Scale: backdropScale},
-			{ID: "cat", Model: Ref("cat@1"), Role: "actor", Scale: 1, X: new(0.1), Y: new(float64(0))},
+			{ID: "forest", Model: Ref("forest@1"), Role: "backdrop", Scale: &backdropScale},
+			{ID: "cat", Model: Ref("cat@1"), Role: "actor", Scale: new(1.0), X: new(0.1), Y: new(float64(0))},
 		},
 		Timeline: entries,
+	}
+}
+
+// groundMotion is the same performance on a grounded stage: the feet line is
+// the placement and the camera derives the scale.
+func groundMotion(horizon float64) PlaySpec {
+	return PlaySpec{
+		Ground: &Ground{Horizon: horizon, At: 0.9, Scale: 0.8},
+		Instances: []PlayInstance{
+			{ID: "cat", Model: Ref("cat@1"), Role: "actor", X: new(0.1), Y: new(0.9)},
+		},
+		Timeline: []TimelineEntry{{At: 0, On: "cat", Clip: new(Ref("walk@1"))}},
 	}
 }
 
@@ -63,6 +75,14 @@ func TestRepeatedInstances(t *testing.T) {
 			name: "extra entry appended",
 			prev: motionPlay(2.4, []TimelineEntry{walk, recede}),
 			next: motionPlay(2.4, []TimelineEntry{walk, recede, {At: 3000, On: "cat", Clip: new(Ref("blink@1"))}}),
+			want: nil,
+		},
+		{
+			// The ground derives every scale, so the same feet lines under a
+			// different camera are a different picture, not a repeat.
+			name: "new camera behind the same motion",
+			prev: groundMotion(0.42),
+			next: groundMotion(0.30),
 			want: nil,
 		},
 		{

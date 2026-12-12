@@ -324,8 +324,8 @@ func validatePair(e *errs, path, field string, v []float64, check func(float64) 
 // ── Model ────────────────────────────────────────────────────────────────
 
 func validateModelSpec(s *ModelSpec, path string, e *errs) {
-	if len(s.Bones) == 0 && len(s.Structure) == 0 {
-		e.addf("%s: a model needs at least one bone or one structural verb", path)
+	if len(s.Bones) == 0 && len(s.Structure) == 0 && len(s.Geometry) == 0 {
+		e.addf("%s: a model needs at least one bone, one structural verb or one solid", path)
 	}
 	validateBones(s.Bones, path+".bones", e)
 	validateAttachments(s.Attachments, s.Bones, s.Skins, path, e)
@@ -338,6 +338,9 @@ func validateModelSpec(s *ModelSpec, path string, e *errs) {
 	}
 	for i, st := range s.Structure {
 		validateStructure(st, s.Bones, fmt.Sprintf("%s.structure[%d]", path, i), e)
+	}
+	for i, solid := range s.Geometry {
+		validateSolid(solid, fmt.Sprintf("%s.geometry[%d]", path, i), e)
 	}
 }
 
@@ -426,9 +429,7 @@ func validateAttachments(atts []Attachment, bones []Bone, skins Skins, path stri
 }
 
 func validateShape(sh Shape, path string, e *errs) {
-	if !colorRe.MatchString(sh.Color) {
-		e.addf("%s.color %q: must be #rrggbb", path, sh.Color)
-	}
+	validatePaint(sh.Color, sh.Fill, path, e)
 	switch sh.Type {
 	case ShapeRect:
 		requirePositive(sh.W, path+".w", e)
@@ -445,6 +446,145 @@ func validateShape(sh Shape, path string, e *errs) {
 		}
 	default:
 		e.addf("%s.type %q: must be rect, ellipse or path", path, sh.Type)
+	}
+}
+
+// validatePaint enforces one authority for a paint: a flat colour or a
+// gradient, never both and never neither.
+func validatePaint(color string, fill *Fill, path string, e *errs) {
+	switch {
+	case fill != nil && color != "":
+		e.addf("%s: exactly one of color or fill, got both", path)
+	case fill == nil && color == "":
+		e.addf("%s: exactly one of color or fill, got neither", path)
+	case fill != nil:
+		validateFill(*fill, path+".fill", e)
+	case !colorRe.MatchString(color):
+		e.addf("%s.color %q: must be #rrggbb", path, color)
+	}
+}
+
+// fillStopLimit bounds a gradient's stop list: two stops are the minimum for a
+// ramp, and eight is more than any shading band needs.
+const fillStopLimit = 8
+
+// validateFill enforces the closed gradient vocabulary: an ascending stop list
+// and, per fill type, exactly its own fields.
+func validateFill(f Fill, path string, e *errs) {
+	if len(f.Stops) < 2 || len(f.Stops) > fillStopLimit {
+		e.addf("%s.stops: 2 to %d stops, got %d", path, fillStopLimit, len(f.Stops))
+	}
+	prev := -1.0
+	for i, s := range f.Stops {
+		sp := fmt.Sprintf("%s.stops[%d]", path, i)
+		if s.At < 0 || s.At > 1 {
+			e.addf("%s.at %v: must be 0 to 1", sp, s.At)
+		}
+		if i > 0 && s.At <= prev {
+			e.addf("%s.at %v: stops must be ascending, previous was %v", sp, s.At, prev)
+		}
+		prev = s.At
+		if !colorRe.MatchString(s.Color) {
+			e.addf("%s.color %q: must be #rrggbb", sp, s.Color)
+		}
+		if s.Opacity != nil && (*s.Opacity < 0 || *s.Opacity > 1) {
+			e.addf("%s.opacity %v: must be 0 to 1", sp, *s.Opacity)
+		}
+	}
+
+	switch f.Type {
+	case FillLinear:
+		if f.Angle == nil {
+			e.addf("%s.angle: required for a linear fill", path)
+		} else if *f.Angle < -360 || *f.Angle > 360 {
+			e.addf("%s.angle %v: must be -360 to 360 degrees", path, *f.Angle)
+		}
+		if f.At != nil || f.R != nil {
+			e.addf("%s.at/r: not a linear field", path)
+		}
+	case FillRadial:
+		if f.Angle != nil {
+			e.addf("%s.angle: not a radial field", path)
+		}
+		if f.At == nil {
+			e.addf("%s.at: required for a radial fill (the centre, each 0 to 1)", path)
+		} else if f.At[0] < 0 || f.At[0] > 1 || f.At[1] < 0 || f.At[1] > 1 {
+			e.addf("%s.at %v: must be 0 to 1 on both axes", path, *f.At)
+		}
+		if f.R == nil {
+			e.addf("%s.r: required for a radial fill (the radius, a fraction of the box)", path)
+		} else if *f.R <= 0 {
+			e.addf("%s.r %v: must be positive", path, *f.R)
+		}
+	default:
+		e.addf("%s.type %q: must be linear or radial", path, f.Type)
+	}
+}
+
+// A prism's facet count is bounded: three is the smallest column and more
+// facets than this never read at the size the stage draws them.
+const prismSidesLimit = 64
+
+// validateSolid enforces the closed 3D primitive vocabulary: each primitive
+// carries exactly its own fields, and its paint follows the same
+// one-authority rule as a shape's.
+func validateSolid(s Solid, path string, e *errs) {
+	validatePaint(s.Color, s.Fill, path, e)
+	switch s.Type {
+	case SolidQuad:
+		if len(s.Corners) != 4 {
+			e.addf("%s.corners: a quad needs exactly 4 corners, got %d", path, len(s.Corners))
+		}
+		forbidSolidExtras(s, path, e, "corners")
+	case SolidBox:
+		if s.At == nil {
+			e.addf("%s.at: a box needs its minimum corner", path)
+		}
+		if s.Size == nil {
+			e.addf("%s.size: a box needs its extents along +x, +y (down) and +z", path)
+		} else if s.Size[0] <= 0 || s.Size[1] <= 0 || s.Size[2] <= 0 {
+			e.addf("%s.size %v: every extent must be positive", path, *s.Size)
+		}
+		forbidSolidExtras(s, path, e, "at", "size")
+	case SolidPrism:
+		if s.At == nil {
+			e.addf("%s.at: a prism needs the centre of its top end", path)
+		}
+		requirePositive(s.R, path+".r", e)
+		requirePositive(s.H, path+".h", e)
+		if s.Sides == nil {
+			e.addf("%s.sides: a prism needs its facet count", path)
+		} else if *s.Sides < 3 || *s.Sides > prismSidesLimit {
+			e.addf("%s.sides %d: must be 3 to %d", path, *s.Sides, prismSidesLimit)
+		}
+		forbidSolidExtras(s, path, e, "at", "r", "h", "sides")
+	default:
+		e.addf("%s.type %q: must be quad, box or prism", path, s.Type)
+	}
+}
+
+// forbidSolidExtras rejects any field outside the primitive's declared set: a
+// quad does not silently accept a size, a box not a radius.
+func forbidSolidExtras(s Solid, path string, e *errs, allowed ...string) {
+	set := make(map[string]bool, len(allowed))
+	for _, a := range allowed {
+		set[a] = true
+	}
+	fields := []struct {
+		name string
+		set  bool
+	}{
+		{"corners", s.Corners != nil},
+		{"at", s.At != nil},
+		{"size", s.Size != nil},
+		{"r", s.R != nil},
+		{"h", s.H != nil},
+		{"sides", s.Sides != nil},
+	}
+	for _, f := range fields {
+		if f.set && !set[f.name] {
+			e.addf("%s.%s: not a %s field", path, f.name, s.Type)
+		}
 	}
 }
 
@@ -915,7 +1055,20 @@ func validatePlaySpec(s *PlaySpec, path string, e *errs) {
 	if len(s.Instances) == 0 {
 		e.addf("%s.instances: a play needs at least one instance", path)
 	}
+	if s.Ground != nil {
+		validateGround(*s.Ground, path+".ground", e)
+	}
+	if s.Light != nil {
+		validateLight(*s.Light, path+".light", e)
+	}
+	if s.Atmosphere != nil {
+		validateAtmosphere(*s.Atmosphere, path+".atmosphere", e)
+	}
+	if s.Focus != nil {
+		validateFocus(*s.Focus, s.Ground, path+".depthOfField", e)
+	}
 	ids := make(map[string]bool, len(s.Instances))
+	byID := make(map[string]PlayInstance, len(s.Instances))
 	for i, inst := range s.Instances {
 		ip := fmt.Sprintf("%s.instances[%d]", path, i)
 		if !idRe.MatchString(inst.ID) {
@@ -925,6 +1078,7 @@ func validatePlaySpec(s *PlaySpec, path string, e *errs) {
 			e.addf("%s.id %q: duplicate instance id", ip, inst.ID)
 		}
 		ids[inst.ID] = true
+		byID[inst.ID] = inst
 		validateRef(inst.Model, ip+".model", e)
 		if !idRe.MatchString(inst.Role) {
 			e.addf("%s.role %q: must match %s", ip, inst.Role, idRe)
@@ -932,9 +1086,7 @@ func validatePlaySpec(s *PlaySpec, path string, e *errs) {
 		if !intraIDRe.MatchString(inst.ID) {
 			e.addf("%s.id %q: must match %s", ip, inst.ID, intraIDRe)
 		}
-		if inst.Scale <= 0 {
-			e.addf("%s.scale %v: must be positive", ip, inst.Scale)
-		}
+		validateInstanceScale(inst, s.Ground, ip, e)
 		if inst.Voice != nil {
 			validateRef(*inst.Voice, ip+".voice", e)
 		}
@@ -962,7 +1114,7 @@ func validatePlaySpec(s *PlaySpec, path string, e *errs) {
 		}
 		if entry.Tween != nil {
 			verbs++
-			validateTween(*entry.Tween, ids, tp+".tween", e)
+			validateTween(*entry.Tween, entry.On, byID, s.Ground, tp+".tween", e)
 		}
 		if verbs != 1 {
 			e.addf("%s: exactly one of clip/gag/tween, got %d verbs", tp, verbs)
@@ -970,12 +1122,115 @@ func validatePlaySpec(s *PlaySpec, path string, e *errs) {
 	}
 }
 
-func validateTween(t Tween, instanceIDs map[string]bool, path string, e *errs) {
+// validateGround enforces the camera: a horizon above the feet line it is
+// fitted at, and a positive scale there. Without that ordering the projection
+// divides by zero or runs backwards.
+func validateGround(g Ground, path string, e *errs) {
+	if g.Horizon < 0 || g.Horizon > 1 {
+		e.addf("%s.horizon %v: must be 0 to 1", path, g.Horizon)
+	}
+	if g.At <= g.Horizon {
+		e.addf("%s.at %v: must be below the horizon %v", path, g.At, g.Horizon)
+	}
+	if g.At > 1 {
+		e.addf("%s.at %v: must be 0 to 1", path, g.At)
+	}
+	if g.Scale <= 0 {
+		e.addf("%s.scale %v: must be positive", path, g.Scale)
+	}
+	if g.Z < 0 {
+		e.addf("%s.z %v: must be non-negative (0 means one camera height)", path, g.Z)
+	}
+}
+
+// validateLight enforces the light's enum ranges: an azimuth that wraps, an
+// elevation above the floor only, and an ambient floor inside the ramp.
+func validateLight(l Light, path string, e *errs) {
+	if l.Az < -360 || l.Az > 360 {
+		e.addf("%s.az %v: must be -360 to 360 degrees", path, l.Az)
+	}
+	if l.El < 0 || l.El > 90 {
+		e.addf("%s.el %v: must be 0 to 90 degrees above the floor", path, l.El)
+	}
+	if l.Ambient < 0 || l.Ambient > 1 {
+		e.addf("%s.ambient %v: must be 0 to 1", path, l.Ambient)
+	}
+}
+
+// validateAtmosphere enforces the haze: a mix colour and a non-negative
+// density, so distance can only wash a solid out, never brighten it.
+func validateAtmosphere(a Atmosphere, path string, e *errs) {
+	if !colorRe.MatchString(a.Color) {
+		e.addf("%s.color %q: must be #rrggbb", path, a.Color)
+	}
+	if a.Density < 0 {
+		e.addf("%s.density %v: must be non-negative", path, a.Density)
+	}
+}
+
+// validateFocus enforces the focus: a sharp line the ground camera can place
+// below the horizon, a positive reach, and a blur the engine will draw.
+func validateFocus(f DepthOfField, ground *Ground, path string, e *errs) {
+	if ground == nil {
+		e.addf("%s: depth of field needs a ground, which is the camera", path)
+		return
+	}
+	if f.At <= ground.Horizon || f.At > 1 {
+		e.addf("%s.at %v: must be below the horizon %v and at most 1", path, f.At, ground.Horizon)
+	}
+	if f.Range <= 0 || f.Range > 10 {
+		e.addf("%s.range %v: must be positive and at most 10", path, f.Range)
+	}
+	if f.Blur < 0 || f.Blur > 24 {
+		e.addf("%s.blur %v: must be 0 to 24 px", path, f.Blur)
+	}
+}
+
+// validateInstanceScale enforces one authority for the instance scale: the
+// instance states it, or the ground derives it from the feet line. The
+// presence of scale is the switch, so a backdrop that floats above the horizon
+// keeps a scale and an actor that stands on the floor leaves it out.
+func validateInstanceScale(inst PlayInstance, ground *Ground, path string, e *errs) {
+	if ground == nil {
+		if inst.Scale == nil {
+			e.addf("%s.scale: required unless the stage declares a ground", path)
+		} else if *inst.Scale <= 0 {
+			e.addf("%s.scale %v: must be positive", path, *inst.Scale)
+		}
+		return
+	}
+	if inst.Scale != nil {
+		if *inst.Scale <= 0 {
+			e.addf("%s.scale %v: must be positive", path, *inst.Scale)
+		}
+		return
+	}
+	if inst.Y == nil {
+		e.addf("%s.y: required without a scale (the feet line the ground measures)", path)
+		return
+	}
+	if *inst.Y <= ground.Horizon {
+		e.addf("%s.y %v: must be in front of the horizon %v", path, *inst.Y, ground.Horizon)
+	}
+	if *inst.Y > 1 {
+		e.addf("%s.y %v: must be 0 to 1", path, *inst.Y)
+	}
+}
+
+// grounded reports whether the ground derives this instance's scale.
+func grounded(inst PlayInstance, ground *Ground) bool {
+	return ground != nil && inst.Scale == nil
+}
+
+func validateTween(t Tween, on string, instances map[string]PlayInstance, ground *Ground, path string, e *errs) {
 	if t.Over <= 0 {
 		e.addf("%s.over %d: must be positive", path, t.Over)
 	}
 	if !easingOK(t.Easing) {
 		e.addf("%s.easing %q: must be linear, ease-in, ease-out or ease-in-out", path, t.Easing)
+	}
+	if inst, ok := instances[on]; ok && grounded(inst, ground) && t.To.Scale != nil {
+		e.addf("%s.to.scale %v: the ground derives the scale from y; drop it", path, *t.To.Scale)
 	}
 
 	target := t.To
@@ -994,7 +1249,7 @@ func validateTween(t Tween, instanceIDs map[string]bool, path string, e *errs) {
 		if target.Side == nil || (*target.Side != SideLeft && *target.Side != SideRight && *target.Side != SideFront && *target.Side != SideBack) {
 			e.addf("%s.to.side %v: must be left, right, front or back", path, target.Side)
 		}
-		if !instanceIDs[target.Beside] {
+		if _, ok := instances[target.Beside]; !ok {
 			e.addf("%s.to.beside %q: no such instance", path, target.Beside)
 		}
 	} else if target.Side != nil {

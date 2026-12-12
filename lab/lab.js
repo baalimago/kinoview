@@ -13,7 +13,7 @@
   var timeLabel = document.getElementById('time');
   var status = document.getElementById('status');
 
-  var FIXTURES = ['story_20260820T161500Z.resolved.json', 'garden_20260821T090000Z.resolved.json'];
+  var FIXTURES = ['depth_20261212T120000Z.resolved.json', 'volume_20261212T000000Z.resolved.json', 'story_20260820T161500Z.resolved.json', 'garden_20260821T090000Z.resolved.json'];
 
   var handle = null;
   var audio = null;

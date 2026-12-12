@@ -81,15 +81,39 @@ optional and defaults to 1.
 ### attachment + shape
 
 A flat shape bound to exactly one bone (rigid skinning: the shape moves as
-the bone moves), with a local transform and a flat colour. Three shape types:
+the bone moves), with a local transform and a paint. Three shape types:
 `rect` (w/h, optional corner `radius`), `ellipse` (w/h), `path` (at least 3
-`[x, y]` vertices). Colour is `#rrggbb`. Flat colour only — no lighting, no
-gradients.
+`[x, y]` vertices). The paint is exactly one of `color` (a flat `#rrggbb`) or
+`fill` (a gradient).
 
 ```json
 { "id": "blade", "slot": "main", "bone": "root",
   "shape": { "type": "ellipse", "w": 1, "h": 3, "color": "#3a7d44" } }
 ```
+
+### fill
+
+A gradient over the shape's whole box. `stops` is 2 to 8 entries with strictly
+ascending `at` in 0–1; each stop is a `#rrggbb` `color` plus an optional
+`opacity` in 0–1, which composites that stop with the scene behind it. Two
+fill types, each carrying exactly its own fields:
+
+- `linear` — `angle` in degrees, `-360` to `360`. CSS convention: `0` points up
+  and the angle runs clockwise. Use it for a sky, a floor, a lit wall.
+- `radial` — `at` (the centre, each axis 0–1 of the shape box) and `r` (the
+  radius as a fraction of the box). Use it for a glow, a bulb's falloff, a
+  rounded body's shading.
+
+```json
+"shape": { "type": "rect", "w": 24, "h": 12,
+  "fill": { "type": "linear", "angle": 90,
+            "stops": [ { "at": 0, "color": "#101a2b" },
+                       { "at": 1, "color": "#6d8fb8", "opacity": 0.9 } ] } }
+```
+
+A fill paints in the shape's own box, so it rotates with the bone that carries
+it. One attachment is one paint: a highlight that must stay still while its
+prop turns is a second attachment on a bone that does not turn.
 
 ### skin
 
@@ -119,6 +143,9 @@ role a play assigns. A model needs at least one bone or one structural verb.
   "structure": [ … ]
 }
 ```
+
+A model may carry procedural `structure` and a 3D `geometry` beside its rig
+or instead of it; see Depth below.
 
 ## Motion
 
@@ -231,6 +258,87 @@ The closed `over` vocabulary for `scatter`: `band` (a w×h rectangle), `disc`
 through at least 2 `[x, y]` points), `along` (a bone of the containing model
 — "leaves along a stem").
 
+## Depth
+
+A model may declare `geometry`: a static 3D set that the engine projects
+through the play's ground camera. Each solid takes `color` or `fill`, exactly
+as a shape does.
+
+The 3D frame is the model frame: `+x` right, `+y` down, `+z` away from the
+camera, in model units. The 2D rig is the `z = 0` plane of that frame, so a
+quad at `z = 0` lands exactly where the bone rig draws it.
+
+Geometry is world-sized: the instance `scale` does not touch it. It is placed
+once, from the instance's authored `x`/`y`, and it does not follow a `tween`.
+It shares one depth order with the actors: a prop nearer than an actor paints
+over it, so an actor can walk behind a rock, and a prop beyond it does not. An
+instance that floats above the horizon has no depth and sits behind the set. A
+play that instantiates a model with geometry must declare a `ground`: the ground
+is the camera.
+
+### quad
+
+Exactly four corners, in order around the surface: a floor, a wall, a ramp, a
+table top. A quad is two-sided — it is drawn and lit from either side, so the
+winding does not matter.
+
+```json
+{ "type": "quad",
+  "corners": [[-9, 0, -9], [9, 0, -9], [9, 0, 9], [-9, 0, 9]],
+  "color": "#8a8f96" }
+```
+
+### box
+
+The minimum corner `at` plus the `size` extents along `+x`, `+y` (down) and
+`+z`. The engine draws only the faces the camera can see.
+
+```json
+{ "type": "box", "at": [-4, -3, -2], "size": [8, 3, 4], "color": "#7a6a58" }
+```
+
+### prism
+
+A regular column: `at` is the centre of its top end, `r` its radius, `h` its
+height along `+y` (down) and `sides` its facet count, 3 to 64. A trunk, a
+column or a barrel reads as a prism.
+
+```json
+{ "type": "prism", "at": [0, -9, 0], "r": 0.8, "h": 9, "sides": 10, "color": "#5a4632" }
+```
+
+### light and haze
+
+The engine shades and hazes every solid, so the troupe states a direction and
+a distance, never a shaded colour.
+
+- `light` — the stage's one directional light. `az` is degrees on the floor
+  (0 points at the viewer, the angle runs clockwise), `el` is degrees above
+  the floor (0 to 90) and `ambient` (0 to 1) is the floor of the ramp, so an
+  unlit face stays readable. A face takes
+  `ambient + (1 - ambient)·|n·l|` of its own colour.
+- `atmosphere` — distance haze. Every solid mixes toward `color` by
+  `1 - exp(-density·z)`, so far surfaces wash out and near ones do not.
+
+```json
+"light": { "az": -35, "el": 40, "ambient": 0.35 },
+"atmosphere": { "color": "#c8d4e0", "density": 0.12 }
+```
+
+### depthOfField
+
+The camera's focus. The feet line `at` stays sharp and every solid blurs with
+its distance from that line's depth, reaching `blur` px at `range` times the
+focus depth. An actor is focused on its own feet line, so a walk into the
+distance softens as it goes.
+
+```json
+"depthOfField": { "at": 0.90, "range": 1.2, "blur": 2.5 }
+```
+
+The blur is a paint, not a motion: the set pays it once at build. It needs the
+ground, which is what turns a line into a depth.
+
 ## Selectors
 
 Clips and constraints may target generated content by pattern in addition to
@@ -275,14 +383,51 @@ it is how a character crosses the stage or meets another.
 ### play
 
 Model instantiations + a timed timeline. An instance carries an `id`, the
-`model`, a `role`, a positive `scale`, a stage position `x`/`y` and optional
-`voice`/`sound` overrides. The `role` is an id; roles are notes the director
-authors (see the role note format). Every timeline entry names the instance
+`model`, a `role`, a stage position `x`/`y` and optional `voice`/`sound`
+overrides, plus a positive `scale` unless the stage declares a `ground`. The
+`role` is an id; roles are notes the director authors (see the role note
+format). Every timeline entry names the instance
 (`on`) and carries exactly one verb: `clip` (trigger a clip), `gag` (trigger
 a gag) or `tween` (move the root). Entries sharing the same `at` run
 concurrently, so a walk is a `clip` (legs) plus a `tween` (root) at the same
 `at`. All times are milliseconds. The optional `seed` seeds every structural
 verb that does not carry its own.
+
+### ground
+
+An optional stage camera: three numbers that turn the stage into a floor under
+a pinhole projection, and an optional fourth that gives the floor a depth.
+
+```json
+"ground": { "horizon": 0.42, "at": 0.90, "scale": 0.80, "z": 2 }
+```
+
+`horizon` is the stage y of the horizon, `at` the feet line where an instance
+stands at `scale`. Every other feet line follows one law:
+
+```text
+scale(y) = scale · (y - horizon) / (at - horizon)
+```
+
+That is the projection of a flat floor, not a fit: a ground point at distance z
+lands `y - horizon = f·h/z` on screen and covers `1/z` of it, so size is
+proportional to the distance below the horizon. An actor walking away is one
+tween on `y`; its size follows, and its feet stay on the line they are drawn on.
+
+`z` is how far the `at` line lies from the camera, in camera heights (default
+1); one camera height is `10·(at - horizon)/scale` model units. It is the
+number that turns the floor into a camera: with it, a solid's own `z`
+coordinate has a scale, and geometry can be projected. A deep set needs a
+larger `z`.
+
+On a grounded stage, an instance that leaves out `scale` stands on the floor:
+it must state its `y`, in front of the horizon, and a tween on it refuses
+`to.scale`. Its feet line is also its depth, and depth decides paint order: a
+nearer instance paints over a farther one whatever order the play lists them
+in, and an instance that floats has no depth, so it paints at the back. An
+instance that states a scale floats — a sky, a moon, a floor that reaches past
+the horizon — and the ground leaves it alone. A feet line at or behind the
+horizon renders nothing, which is what a camera sees of a floor at eye level.
 
 ## Roles are notes
 

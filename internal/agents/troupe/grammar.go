@@ -108,8 +108,7 @@ type Bone struct {
 	Length float64  `json:"length"`
 }
 
-// ShapeType is the closed flat-shape vocabulary: rect (rounded), ellipse and
-// path. Flat colour only — no lighting, no gradients.
+// ShapeType is the closed shape vocabulary: rect (rounded), ellipse and path.
 type ShapeType string
 
 const (
@@ -122,15 +121,45 @@ const (
 // pair.
 type PathPoint [2]float64
 
-// Shape is one flat attachment shape bound to exactly one bone (rigid
-// skinning).
+// FillType is the closed gradient vocabulary: linear and radial. A fill paints
+// the shape's whole box; it is the only way to render a smooth ramp, because
+// stacking flat shapes bands the ramp by the step between them.
+type FillType string
+
+const (
+	FillLinear FillType = "linear"
+	FillRadial FillType = "radial"
+)
+
+// Stop is one colour stop of a gradient: a position in 0–1, a colour and an
+// optional opacity, so a stop can composite with the scene behind it.
+type Stop struct {
+	At      float64  `json:"at"`
+	Color   string   `json:"color"`
+	Opacity *float64 `json:"opacity,omitempty"`
+}
+
+// Fill is a gradient: linear carries an angle, radial a centre and a radius,
+// and neither carries the other's fields. Angles follow CSS (0deg points up,
+// clockwise); the radial centre and radius are fractions of the shape box.
+type Fill struct {
+	Type  FillType   `json:"type"`
+	Angle *float64   `json:"angle,omitempty"` // linear: degrees, -360 to 360
+	At    *PathPoint `json:"at,omitempty"`    // radial: centre, each 0–1
+	R     *float64   `json:"r,omitempty"`     // radial: radius, fraction of the box
+	Stops []Stop     `json:"stops"`
+}
+
+// Shape is one attachment shape bound to exactly one bone (rigid skinning),
+// painted by a flat colour or by a gradient — exactly one of the two.
 type Shape struct {
 	Type   ShapeType   `json:"type"`
 	W      *float64    `json:"w,omitempty"`      // rect/ellipse width
 	H      *float64    `json:"h,omitempty"`      // rect/ellipse height
 	Radius *float64    `json:"radius,omitempty"` // rect corner radius
 	Points []PathPoint `json:"points,omitempty"` // path vertices
-	Color  string      `json:"color"`
+	Color  string      `json:"color,omitempty"`
+	Fill   *Fill       `json:"fill,omitempty"`
 }
 
 // Attachment is a flat shape bound to exactly one bone, with a local
@@ -164,6 +193,38 @@ type ModelSpec struct {
 	Voice       *Ref         `json:"voice,omitempty"`
 	Sound       *Ref         `json:"sound,omitempty"`
 	Structure   []Structure  `json:"structure,omitempty"`
+	Geometry    []Solid      `json:"geometry,omitempty"`
+}
+
+// ── Depth: the stage's solids ─────────────────────────────────────────────
+
+// Vec3 is one point of a model's 3D frame, in model units: +x right, +y down
+// and +z away from the camera, so the model frame the 2D rig uses is the z=0
+// plane of this one.
+type Vec3 [3]float64
+
+// SolidType is the closed 3D primitive vocabulary.
+type SolidType string
+
+const (
+	SolidQuad  SolidType = "quad"  // four corners, any planar surface
+	SolidBox   SolidType = "box"   // an axis-aligned cuboid
+	SolidPrism SolidType = "prism" // a regular n-sided column
+)
+
+// Solid is one piece of a model's 3D set, drawn through the play's ground
+// camera and lit by the play's light. It is world-sized — the instance scale
+// does not touch it — and it stays where it was built when the instance moves.
+type Solid struct {
+	Type    SolidType `json:"type"`
+	Corners []Vec3    `json:"corners,omitempty"` // quad: 4 corners in order
+	At      *Vec3     `json:"at,omitempty"`      // box: minimum corner; prism: centre of the top end
+	Size    *Vec3     `json:"size,omitempty"`    // box: extents along +x, +y (down), +z
+	R       *float64  `json:"r,omitempty"`       // prism: radius
+	H       *float64  `json:"h,omitempty"`       // prism: height along +y (down)
+	Sides   *int      `json:"sides,omitempty"`   // prism: facets, at least 3
+	Color   string    `json:"color,omitempty"`
+	Fill    *Fill     `json:"fill,omitempty"`
 }
 
 // StructureType is the closed procedural-structure vocabulary.
@@ -461,13 +522,53 @@ type TweenTarget struct {
 	Off    *Side    `json:"off,omitempty"`    // exit side, left/right
 }
 
+// Ground is the stage's camera, fitted by three numbers: the horizon line, the
+// feet line an instance renders at scale, and that scale. Every other feet
+// line follows from the pinhole projection of a flat floor, so the ground is
+// the only authority for an instance's scale. An optional z states how far
+// the at line lies from the camera, in camera heights, which is what turns the
+// floor into a camera the geometry can be projected through.
+type Ground struct {
+	Horizon float64 `json:"horizon"`     // stage y of the horizon, 0–1
+	At      float64 `json:"at"`          // stage y where Scale holds, horizon–1
+	Scale   float64 `json:"scale"`       // the instance scale at At, positive
+	Z       float64 `json:"z,omitempty"` // distance of At from the camera, in camera heights; 0 → 1
+}
+
+// Light is the stage's one directional light. Azimuth is degrees in the stage
+// floor, 0 pointing out of the screen at the viewer and the angle running
+// clockwise; elevation is degrees above the floor. Ambient is the floor of the
+// shading ramp, so an unlit face stays readable.
+type Light struct {
+	Az      float64 `json:"az"`
+	El      float64 `json:"el"`
+	Ambient float64 `json:"ambient"`
+}
+
+// Atmosphere is distance haze: every solid mixes toward Color by
+// 1−exp(−Density·z), so far things wash out and near things do not.
+type Atmosphere struct {
+	Color   string  `json:"color"`
+	Density float64 `json:"density"`
+}
+
+// DepthOfField is the stage's focus: the feet line At stays sharp and a
+// surface blurs with its distance from that line's depth, reaching Blur px at
+// Range·focusDepth. It needs the ground camera to know what depth a line is.
+type DepthOfField struct {
+	At    float64 `json:"at"`
+	Range float64 `json:"range"`
+	Blur  float64 `json:"blur"`
+}
+
 // PlayInstance is one model instantiation: an id, the model, a role, a stage
-// position, and optional voice/sound overrides.
+// position, and optional voice/sound overrides. Scale is absent on a grounded
+// stage, where the ground derives it.
 type PlayInstance struct {
 	ID    string   `json:"id"`
 	Model Ref      `json:"model"`
 	Role  string   `json:"role"`
-	Scale float64  `json:"scale"`
+	Scale *float64 `json:"scale,omitempty"`
 	X     *float64 `json:"x,omitempty"`
 	Y     *float64 `json:"y,omitempty"`
 	Voice *Ref     `json:"voice,omitempty"`
@@ -485,11 +586,17 @@ type TimelineEntry struct {
 }
 
 // PlaySpec is model instantiations plus a timed timeline. The optional seed
-// seeds every structural verb that does not carry its own.
+// seeds every structural verb that does not carry its own; the optional ground
+// turns the stage into a floor under a camera; the optional light and
+// atmosphere light and haze the solids the models declare.
 type PlaySpec struct {
-	Instances []PlayInstance  `json:"instances"`
-	Timeline  []TimelineEntry `json:"timeline"`
-	Seed      *uint64         `json:"seed,omitempty"`
+	Instances  []PlayInstance  `json:"instances"`
+	Timeline   []TimelineEntry `json:"timeline"`
+	Seed       *uint64         `json:"seed,omitempty"`
+	Ground     *Ground         `json:"ground,omitempty"`
+	Light      *Light          `json:"light,omitempty"`
+	Atmosphere *Atmosphere     `json:"atmosphere,omitempty"`
+	Focus      *DepthOfField   `json:"depthOfField,omitempty"`
 }
 
 // ── The resolved play (the served artifact) ──────────────────────────────

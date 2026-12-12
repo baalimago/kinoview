@@ -770,6 +770,432 @@ test('bootstrap leaves the stage empty without a play', function() {
     'no play means no play — the empty stage renders nothing');
 });
 
+// ── Paint: flat colour and gradient fill ─────────────────────────────────
+// One model with two attachments: one flat, one filled. The fill paints a
+// gradient over a transparent background, so its stops composite with the
+// scene; a flat colour keeps the old paint path.
+function paintPlay(shape) {
+  return {
+    play: {
+      kind: 'play', id: 'test_20260821T000000Z', status: 'submitted', author: 'test', provenance: 'test',
+      spec: { instances: [{ id: 'a', model: 'a@1', role: 'actor', scale: 1, x: 0.5, y: 0.5 }], timeline: [] }
+    },
+    assets: {
+      models: {
+        'a@1': {
+          kind: 'model', id: 'a', version: 1, status: 'draft', author: 'test', provenance: 'test',
+          spec: {
+            bones: [{ id: 'root', parent: null, x: 0, y: 0, rot: 0, length: 0 }],
+            attachments: [{ id: 'card', slot: 'main', bone: 'root', shape: shape }],
+            skins: { default: { main: 'card' } }
+          }
+        }
+      },
+      voices: {}, sounds: {}, clips: {}, gags: {}
+    }
+  };
+}
+
+test('a gradient fill paints over a transparent background', function() {
+  var env = loadEngine();
+  var run = mount(env.engine, paintPlay({
+    type: 'rect', w: 4, h: 2,
+    fill: {
+      type: 'linear', angle: 20,
+      stops: [{ at: 0, color: '#22304a' }, { at: 1, color: '#6d8fb8', opacity: 0.8 }]
+    }
+  }));
+  var card = findOne(run.mountEl, function(n) { return n.getAttribute('data-slot') === 'main'; });
+  assert.strictEqual(card.style.backgroundImage,
+    'linear-gradient(20deg, #22304a 0%, rgba(109,143,184,0.8) 100%)');
+  assert.strictEqual(card.style.background, 'transparent',
+    'an opaque background under a gradient would composite the stops against it');
+});
+
+test('a radial fill centres its stops in the shape box', function() {
+  var env = loadEngine();
+  var run = mount(env.engine, paintPlay({
+    type: 'ellipse', w: 2, h: 2,
+    fill: {
+      type: 'radial', at: [0.35, 0.3], r: 0.7,
+      stops: [{ at: 0, color: '#ffffff' }, { at: 1, color: '#000000' }]
+    }
+  }));
+  var card = findOne(run.mountEl, function(n) { return n.getAttribute('data-slot') === 'main'; });
+  assert.strictEqual(card.style.backgroundImage,
+    'radial-gradient(ellipse 70% 70% at 35% 30%, #ffffff 0%, #000000 100%)');
+});
+
+// ── Depth: the ground plane owns the scale ───────────────────────────────
+// A pinhole camera on a flat floor puts a ground point at distance z on
+// screen y - horizon = f·h/z, and its size is proportional to 1/z, so
+// scale = scale_at·(y - horizon)/(at - horizon). The stage declares the three
+// numbers; the playwright authors only y.
+function groundPlay(ground, y, tweenTo, scale) {
+  var spec = {
+    ground: ground,
+    instances: [{ id: 'a', model: 'a@1', role: 'actor', x: 0.5, y: y }],
+    timeline: tweenTo ? [{ at: 0, on: 'a', tween: { to: tweenTo, over: 1000, easing: 'linear' } }] : []
+  };
+  if (scale !== undefined) spec.instances[0].scale = scale;
+  return {
+    play: {
+      kind: 'play', id: 'test_20260821T000000Z', status: 'submitted', author: 'test', provenance: 'test',
+      spec: spec
+    },
+    assets: {
+      models: {
+        'a@1': {
+          kind: 'model', id: 'a', version: 1, status: 'draft', author: 'test', provenance: 'test',
+          spec: {
+            bones: [{ id: 'root', parent: null, x: 0, y: 0, rot: 0, length: 0 }],
+            attachments: [{ id: 'card', slot: 'main', bone: 'root', shape: { type: 'rect', w: 2, h: 2, color: '#ffffff' } }],
+            skins: { default: { main: 'card' } }
+          }
+        }
+      },
+      voices: {}, sounds: {}, clips: {}, gags: {}
+    }
+  };
+}
+
+test('the ground derives the scale from the feet line', function() {
+  var env = loadEngine();
+  var ground = { horizon: 0.42, at: 0.90, scale: 0.80 };
+  var run = mount(env.engine, groundPlay(ground, 0.90));
+  step(run, 0);
+  var a = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'a'; });
+  var t = parseTransform(a.style);
+  approx(t.sx, 0.80, 1e-9, 'scale at the declared feet line');
+  approx(t.ty, 0.90 * 360, 1e-9, 'the feet stay on their line');
+});
+
+test('a walk into the distance derives every scale from one law', function() {
+  var env = loadEngine();
+  var ground = { horizon: 0.42, at: 0.90, scale: 0.80 };
+  var run = mount(env.engine, groundPlay(ground, 0.90, { y: 0.78 }));
+  var a = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'a'; });
+  var want = function(y) { return 0.80 * (y - ground.horizon) / (ground.at - ground.horizon); };
+
+  step(run, 0);
+  approx(parseTransform(a.style).sx, want(0.90), 1e-9, 'start of the walk');
+  step(run, 500);
+  approx(parseTransform(a.style).sx, want(0.84), 1e-9, 'mid walk, scale follows y');
+  approx(parseTransform(a.style).ty, 0.84 * 360, 1e-9, 'feet on the interpolated line');
+  step(run, 1000);
+  approx(parseTransform(a.style).sx, want(0.78), 1e-9, 'end of the walk');
+});
+
+test('an instance that states a scale keeps it, above the floor', function() {
+  var env = loadEngine();
+  var ground = { horizon: 0.42, at: 0.90, scale: 0.80 };
+  // A backdrop names its own scale, so the ground leaves it alone: the sky is
+  // not standing on the floor.
+  var play = groundPlay(ground, 0.2, null, 2);
+  var run = mount(env.engine, play);
+  step(run, 0);
+  var a = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'a'; });
+  approx(parseTransform(a.style).sx, 2, 1e-9, 'a stated scale is the authority');
+});
+
+test('a feet line at or behind the horizon renders nothing', function() {
+  var env = loadEngine();
+  var ground = { horizon: 0.42, at: 0.90, scale: 0.80 };
+  var run = mount(env.engine, groundPlay(ground, 0.42));
+  step(run, 0);
+  var a = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'a'; });
+  approx(parseTransform(a.style).sx, 0, 1e-9, 'an actor at the horizon shrinks to nothing');
+});
+
+// ── Solids: one camera, one light, painter's order ───────────────────────
+// A solid is 3D geometry the engine projects, shades and orders by itself:
+// the playwright authors model coordinates, never pixels. The ground states
+// how far the at line lies (z, in camera heights) and is then a full pinhole
+// camera; the 2D rig is its z = 0 plane.
+function solidPlay(geometry, opts) {
+  opts = opts || {};
+  var spec = {
+    instances: [{
+      id: 'room', model: 'room@1', role: 'set',
+      x: opts.x === undefined ? 0.5 : opts.x,
+      y: opts.y === undefined ? 0.90 : opts.y
+    }],
+    timeline: []
+  };
+  if (opts.ground !== null) {
+    spec.ground = opts.ground || { horizon: 0.42, at: 0.90, scale: 0.80, z: 2 };
+  }
+  if (opts.light) spec.light = opts.light;
+  if (opts.atmosphere) spec.atmosphere = opts.atmosphere;
+  if (opts.focus) spec.depthOfField = opts.focus;
+  return {
+    play: {
+      kind: 'play', id: 'test_20260821T000000Z', status: 'submitted', author: 'test', provenance: 'test',
+      spec: spec
+    },
+    assets: {
+      models: {
+        'room@1': {
+          kind: 'model', id: 'room', version: 1, status: 'draft', author: 'test', provenance: 'test',
+          spec: { geometry: geometry }
+        }
+      },
+      voices: {}, sounds: {}, clips: {}, gags: {}
+    }
+  };
+}
+
+function worldLayer(run) {
+  return findOne(run.mountEl, function(n) { return n.getAttribute('data-world') === 'troupe'; });
+}
+
+function faceEls(run) {
+  return worldLayer(run).children;
+}
+
+// A face's projected corners in stage pixels: the box the engine sized, and
+// the clip-polygon percentages inside it.
+function facePoly(el) {
+  var w = parseFloat(el.style.width), h = parseFloat(el.style.height);
+  var x0 = parseFloat(el.style.left), y0 = parseFloat(el.style.top);
+  var m = (el.style.clipPath || '').match(/polygon\(([^)]*)\)/);
+  assert.ok(m, 'a solid face carries a clip-path polygon');
+  var parts = m[1].split(',');
+  var out = [];
+  for (var i = 0; i < parts.length; i++) {
+    var xy = parts[i].trim().split(/\s+/);
+    out.push({ x: x0 + parseFloat(xy[0]) * w / 100, y: y0 + parseFloat(xy[1]) * h / 100 });
+  }
+  return out;
+}
+
+function hexValue(hex) {
+  return parseInt((hex || '#000000').substr(1), 16);
+}
+
+test('a solid on the z=0 plane lands where the 2D rig draws it', function() {
+  var env = loadEngine();
+  // The rig places local (x, y) at (0.5·W + s·x·u, 0.9·H + s·y·u) with
+  // u = H/10 and s = 0.8 at the declared feet line. The camera must agree,
+  // because the rig is the z = 0 slice of the same projection.
+  var quad = { type: 'quad', corners: [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], color: '#ffffff' };
+  var run = mount(env.engine, solidPlay([quad]));
+  var faces = faceEls(run);
+  assert.strictEqual(faces.length, 1, 'one quad is one face');
+  var poly = facePoly(faces[0]);
+  var u = 360 / 10, s = 0.8;
+  var x0 = 0.5 * 640, y0 = 0.90 * 360;
+  approx(poly[0].x, x0, 0.5, 'the quad origin sits on the instance origin');
+  approx(poly[0].y, y0, 0.5, 'the quad origin sits on the feet line');
+  approx(poly[2].x, x0 + 10 * s * u, 0.5, 'x follows the rig scale');
+  approx(poly[2].y, y0 + 10 * s * u, 0.5, 'y follows the rig scale');
+});
+
+test('depth shrinks a solid and lifts it toward the horizon', function() {
+  var env = loadEngine();
+  var face = function(z) { return { type: 'quad', corners: [[0, 0, z], [10, 0, z], [10, 10, z], [0, 10, z]], color: '#ffffff' }; };
+  var run = mount(env.engine, solidPlay([face(0), face(20)]));
+  var faces = faceEls(run);
+  assert.strictEqual(faces.length, 2, 'both quads are drawn');
+  var far = parseFloat(faces[0].style.height);
+  var near = parseFloat(faces[1].style.height);
+  assert.ok(far < near, 'the far quad is smaller: ' + far + ' < ' + near);
+  // Painter's order: the far face is appended first, so the near one covers it.
+  var farBottom = parseFloat(faces[0].style.top) + far;
+  var nearBottom = parseFloat(faces[1].style.top) + near;
+  assert.ok(farBottom < nearBottom, 'the far quad ends nearer the horizon');
+});
+
+test('a box paints only the faces the camera can see', function() {
+  var env = loadEngine();
+  // A low slab: the camera is above it and in front, so its top and its near
+  // face are the only two of its six the eye can reach.
+  var box = { type: 'box', at: [-4, -2, -4], size: [8, 2, 8], color: '#808080' };
+  var run = mount(env.engine, solidPlay([box]));
+  assert.strictEqual(faceEls(run).length, 2, 'a closed solid culls the faces pointing away');
+});
+
+test('one light shades the faces it reaches', function() {
+  var env = loadEngine();
+  var floor = { type: 'quad', corners: [[-5, 0, -5], [5, 0, -5], [5, 0, 5], [-5, 0, 5]], color: '#808080' };
+  var wall = { type: 'quad', corners: [[-5, -5, 5], [5, -5, 5], [5, 0, 5], [-5, 0, 5]], color: '#808080' };
+  // Overhead light, ambient floor 0.2: the floor faces it at full, the wall
+  // gets the ambient term alone.
+  var run = mount(env.engine, solidPlay([floor, wall], { light: { az: 0, el: 90, ambient: 0.2 } }));
+  var faces = faceEls(run);
+  assert.strictEqual(faces.length, 2);
+  // Painter's order puts the far wall first.
+  assert.strictEqual(faces[0].style.background, '#1a1a1a', 'the unlit wall falls to ambient');
+  assert.strictEqual(faces[1].style.background, '#808080', 'the lit floor keeps its albedo');
+});
+
+test('distance haze washes far faces toward the air colour', function() {
+  var env = loadEngine();
+  var face = function(z) { return { type: 'quad', corners: [[0, 0, z], [10, 0, z], [10, 10, z], [0, 10, z]], color: '#000000' }; };
+  var run = mount(env.engine, solidPlay([face(0), face(20)], {
+    light: { az: 0, el: 90, ambient: 0.2 },
+    atmosphere: { color: '#ffffff', density: 0.2 }
+  }));
+  var faces = faceEls(run);
+  var far = hexValue(faces[0].style.background);
+  var near = hexValue(faces[1].style.background);
+  assert.ok(near > 0, 'the near face picks up some air: ' + faces[1].style.background);
+  assert.ok(far > near, 'the far face picks up more: ' + faces[0].style.background + ' > ' + faces[1].style.background);
+  assert.ok(far < 0xffffff, 'the far face is washed out, never erased');
+});
+
+test('a prism paints its camera-facing facets and its top cap', function() {
+  var env = loadEngine();
+  var prism = { type: 'prism', at: [0, -3, 0], r: 3, h: 6, sides: 8, color: '#707070' };
+  var run = mount(env.engine, solidPlay([prism]));
+  var faces = faceEls(run);
+  assert.ok(faces.length > 1 && faces.length < 10, 'some of the eight facets are culled, got ' + faces.length);
+  var caps = 0;
+  for (var i = 0; i < faces.length; i++) {
+    if (facePoly(faces[i]).length === 8) caps++;
+  }
+  assert.strictEqual(caps, 1, 'the top cap is an 8-gon; the bottom cap faces away');
+});
+
+// An actor and the set share one depth order: a prop nearer than the actor
+// paints over it, a prop beyond it does not.
+test('a prop in front of an actor paints over it, one behind it does not', function() {
+  var env = loadEngine();
+  var quad = function(z) {
+    return { type: 'quad', corners: [[-5, 0, z], [5, 0, z], [5, 5, z], [-5, 5, z]], color: '#ffffff' };
+  };
+  var play = solidPlay([quad(-6), quad(20)]);
+  play.assets.models['actor@1'] = {
+    kind: 'model', id: 'actor', version: 1, status: 'draft', author: 'test', provenance: 'test',
+    spec: {
+      bones: [{ id: 'root', parent: null, x: 0, y: 0, rot: 0, length: 0 }],
+      attachments: [{ id: 'card', slot: 'main', bone: 'root', shape: { type: 'rect', w: 2, h: 2, color: '#ffffff' } }],
+      skins: { default: { main: 'card' } }
+    }
+  };
+  play.play.spec.instances.push({ id: 'cat', model: 'actor@1', role: 'actor', x: 0.5, y: 0.90 });
+  var run = mount(env.engine, play);
+  step(run, 0);
+  var cat = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'cat'; });
+  var faces = faceEls(run);
+  assert.strictEqual(faces.length, 2, 'both quads are drawn');
+  var catLayer = parseFloat(cat.style.zIndex);
+  var nearLayer = parseFloat(faces[1].style.zIndex);
+  var farLayer = parseFloat(faces[0].style.zIndex);
+  assert.ok(nearLayer > catLayer, 'the near prop paints over the actor: ' + nearLayer + ' > ' + catLayer);
+  assert.ok(farLayer < catLayer, 'the far prop stays behind the actor: ' + farLayer + ' < ' + catLayer);
+});
+
+test('a backdrop above the horizon sits behind the set', function() {
+  var env = loadEngine();
+  var quad = { type: 'quad', corners: [[-5, 0, 0], [5, 0, 0], [5, 5, 0], [-5, 5, 0]], color: '#ffffff' };
+  var play = solidPlay([quad]);
+  play.play.spec.instances.push({ id: 'sky', model: 'sky@1', role: 'backdrop', x: 0.5, y: 0.20, scale: 2 });
+  play.assets.models['sky@1'] = {
+    kind: 'model', id: 'sky', version: 1, status: 'draft', author: 'test', provenance: 'test',
+    spec: {
+      bones: [{ id: 'root', parent: null, x: 0, y: 0, rot: 0, length: 0 }],
+      attachments: [{ id: 'card', slot: 'main', bone: 'root', shape: { type: 'rect', w: 2, h: 2, color: '#ffffff' } }],
+      skins: { default: { main: 'card' } }
+    }
+  };
+  var run = mount(env.engine, play);
+  step(run, 0);
+  var sky = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'sky'; });
+  assert.ok(parseFloat(sky.style.zIndex) < parseFloat(faceEls(run)[0].style.zIndex),
+    'a floating backdrop has no depth, so it sits behind every projected face');
+});
+
+test('a play without a ground draws no solids', function() {
+  var env = loadEngine();
+  var quad = { type: 'quad', corners: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], color: '#ffffff' };
+  var run = mount(env.engine, solidPlay([quad], { ground: null }));
+  assert.strictEqual(faceEls(run).length, 0, 'a solid needs the camera to be placed in');
+});
+
+test('a solid behind the near plane is skipped', function() {
+  var env = loadEngine();
+  var behind = { type: 'quad', corners: [[0, 0, -13], [10, 0, -13], [10, 10, -13], [0, 10, -13]], color: '#ffffff' };
+  var ahead = { type: 'quad', corners: [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], color: '#ffffff' };
+  var run = mount(env.engine, solidPlay([behind, ahead]));
+  assert.strictEqual(faceEls(run).length, 1, 'the quad behind the camera has no projection');
+});
+
+test('a solid that crosses the near plane is cut, never dropped', function() {
+  var env = loadEngine();
+  // The instance stands at depth 2 and one model unit is 1/6 camera height, so
+  // the near plane sits at local z = -9. This quad runs from z -20 to z 20:
+  // the engine cuts it at the plane instead of losing the whole surface.
+  var crossing = { type: 'quad', corners: [[-6, -6, -20], [6, -6, -20], [6, 0, 20], [-6, 0, 20]], color: '#ffffff' };
+  var run = mount(env.engine, solidPlay([crossing]));
+  var faces = faceEls(run);
+  assert.strictEqual(faces.length, 1, 'the surface is cut, not skipped');
+  var poly = facePoly(faces[0]);
+  assert.ok(poly.length >= 3, 'the cut leaves a polygon');
+  var bottom = Math.max.apply(null, poly.map(function(p) { return p.y; }));
+  assert.ok(bottom < 4 * 360, 'the cut keeps the projection finite: ' + bottom);
+});
+
+test('a floor lies under the props that stand on it', function() {
+  var env = loadEngine();
+  // A floor running to z 40 and a box standing at z 30. The floor's average
+  // corner is nearer than the box's, so sorting by the average would paint the
+  // floor over the prop and the prop would vanish; its far edge is not.
+  var floor = { type: 'quad', corners: [[-20, 0, -6], [20, 0, -6], [20, 0, 40], [-20, 0, 40]], color: '#ff0000' };
+  var box = { type: 'box', at: [-2, -3, 30], size: [4, 3, 4], color: '#00ff00' };
+  var run = mount(env.engine, solidPlay([floor, box], { light: { az: 0, el: 90, ambient: 1 } }));
+  var faces = faceEls(run);
+  assert.ok(faces.length > 1, 'the floor and the visible box faces are drawn');
+  assert.strictEqual(faces[0].style.background, '#ff0000', 'the floor is painted first');
+  for (var i = 1; i < faces.length; i++) {
+    assert.strictEqual(faces[i].style.background, '#00ff00', 'every box face paints over the floor');
+  }
+});
+
+// ── Depth of field: one focus line, a blur that grows with distance ──────
+test('a face off the focus line blurs, the sharp line does not', function() {
+  var env = loadEngine();
+  var face = function(z) { return { type: 'quad', corners: [[0, 0, z], [10, 0, z], [10, 10, z], [0, 10, z]], color: '#ffffff' }; };
+  // The focus line is the instance's own feet line, so the z = 0 quad is at
+  // the focus depth and the quad at z 30 is five reaches away: fully blurred.
+  var run = mount(env.engine, solidPlay([face(0), face(30)], { focus: { at: 0.90, range: 0.5, blur: 4 } }));
+  var faces = faceEls(run);
+  assert.strictEqual(faces.length, 2, 'both quads are drawn');
+  assert.strictEqual(faces[0].style.filter, 'blur(4.0px)', 'the far quad is defocused');
+  assert.strictEqual(faces[1].style.filter, undefined, 'the quad on the focus line stays sharp');
+});
+
+test('an actor that walks away from the focus line defocuses', function() {
+  var env = loadEngine();
+  var ground = { horizon: 0.42, at: 0.90, scale: 0.80 };
+  var play = groundPlay(ground, 0.90, { y: 0.54 });
+  play.play.spec.depthOfField = { at: 0.90, range: 0.5, blur: 3 };
+  var run = mount(env.engine, play);
+  var a = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'a'; });
+  step(run, 0);
+  assert.strictEqual(a.style.filter, undefined, 'an actor on the focus line stays sharp');
+  step(run, 1000);
+  assert.strictEqual(a.style.filter, 'blur(3.0px)', 'the walk away defocuses the actor');
+});
+
+test('the depth reference set draws a room, two actors and one focus', function() {
+  var env = loadEngine();
+  var run = mount(env.engine, readFixture('depth_20261212T120000Z.resolved.json'));
+  step(run, 0);
+  var faces = faceEls(run);
+  assert.ok(faces.length >= 18, 'the room projects its floor, walls, box and column: ' + faces.length);
+  var blurred = 0;
+  for (var i = 0; i < faces.length; i++) {
+    assert.ok(faces[i].style.clipPath, 'every face is a clipped polygon');
+    if (faces[i].style.filter) blurred++;
+  }
+  assert.ok(blurred > 0, 'the far set is defocused');
+  var cat = findOne(run.mountEl, function(n) { return n.getAttribute('data-instance') === 'cat'; });
+  assert.strictEqual(cat.style.filter, undefined, 'the actor on the focus line stays sharp');
+  assert.ok(parseFloat(cat.style.zIndex) > parseFloat(faces[faces.length - 1].style.zIndex),
+    'the actor paints over the prop it stands in front of');
+});
+
 // ── Runner ───────────────────────────────────────────────────────────────
 var failures = 0;
 for (var i = 0; i < tests.length; i++) {

@@ -13,8 +13,9 @@ import (
 // whatever the set behind them.
 type instanceMotion struct {
 	model   Ref
-	scale   float64
+	scale   *float64
 	x, y    *float64
+	ground  *Ground
 	entries []TimelineEntry
 }
 
@@ -25,10 +26,11 @@ func motions(spec PlaySpec) map[string]instanceMotion {
 	byInstance := make(map[string]instanceMotion, len(spec.Instances))
 	for _, instance := range spec.Instances {
 		byInstance[instance.ID] = instanceMotion{
-			model: instance.Model,
-			scale: instance.Scale,
-			x:     instance.X,
-			y:     instance.Y,
+			model:  instance.Model,
+			scale:  instance.Scale,
+			x:      instance.X,
+			y:      instance.Y,
+			ground: spec.Ground,
 		}
 	}
 	for _, entry := range spec.Timeline {
@@ -51,7 +53,10 @@ func motions(spec PlaySpec) map[string]instanceMotion {
 // the same placement and the same entries, in the same order. The entries are
 // compared through their encoding, which is stable for one type in one order.
 func (m instanceMotion) equal(other instanceMotion) bool {
-	if m.model != other.model || m.scale != other.scale || !sameCoord(m.x, other.x) || !sameCoord(m.y, other.y) {
+	if m.model != other.model || !sameCoord(m.scale, other.scale) || !sameCoord(m.x, other.x) || !sameCoord(m.y, other.y) {
+		return false
+	}
+	if !sameGround(m.ground, other.ground) {
 		return false
 	}
 	a, errA := json.Marshal(m.entries)
@@ -60,6 +65,15 @@ func (m instanceMotion) equal(other instanceMotion) bool {
 		return false
 	}
 	return bytes.Equal(a, b)
+}
+
+// sameGround compares two stages: a grounded stage renders the same performance
+// only under the same camera, because the ground derives every scale.
+func sameGround(a, b *Ground) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // sameCoord compares two optional stage coordinates: absent equals absent, and

@@ -261,6 +261,12 @@ func (c *closure) play(ps *PlaySpec, where string) error {
 		if err := c.model(inst.Model, w+".model"); err != nil {
 			return err
 		}
+		// Solids are projected through the ground; a stage without one cannot
+		// place them, so the refusal names the missing camera rather than
+		// rendering nothing.
+		if m, ok := c.lib.models[string(inst.Model)]; ok && len(m.spec.(*ModelSpec).Geometry) > 0 && ps.Ground == nil {
+			return fmt.Errorf("%s: instances[%d]: model %s declares geometry; a play with solids needs a ground (the camera that projects them)", where, i, inst.Model)
+		}
 		if inst.Voice != nil {
 			if err := c.voice(*inst.Voice, w+".voice"); err != nil {
 				return err

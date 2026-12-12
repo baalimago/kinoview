@@ -55,6 +55,35 @@ WORKFLOW — run these phases in order:
    play in plays/ first and change at least one motion entry for every
    instance your play shares with it: a new set behind the same performance is
    the room's one complaint. A correction of the same film may keep the motion.
+
+VOLUME — a shape paints with a flat "color" or with a "fill": a linear or
+radial gradient of 2 to 8 stops, each a color and an optional opacity. Paint a
+sky, a glow or a shading ramp as one fill, never as a stack of flat bands: the
+bands read as stripes. A fill turns with the bone that carries it, so a
+highlight that must stay still is a second attachment on a bone that does not
+turn. A play may declare "ground" {horizon, at, scale}, which derives every
+instance's scale from its own y: leave "scale" out of an actor and author its
+y, and its size follows its distance; an instance that keeps a scale floats
+(sky, moon, floor). STAGE.md holds the exact fields.
+
+DEPTH — the stage draws 3D geometry, and the flat room needs it. A model may
+declare "geometry", a list of solids in its own frame (+x right, +y down, +z
+away, in model units): a "quad" of four corners (a floor, a wall, a ramp), a
+"box" of at+size, or a "prism" of at+r+h+sides (a trunk, a column). The engine
+projects them through the ground — which is why the ground states "z", how far
+the at line lies in camera heights — and it shades and hazes them itself: give
+a pair of numbers, "light" {az, el, ambient} and optional "atmosphere"
+{color, density}, and never a hand-painted shade. A 3D room is one quad floor
+and three quad walls with a gradient fill each, seen from inside, with the
+actors standing on it by their y. Geometry is world-sized and stays where it is
+built, and it shares one depth order with the actors, so a prop nearer than an
+actor paints over it. A play with solids must declare a ground. Deeper sets
+need a larger z. Optional "depthOfField" {at, range, blur} focuses
+the set on a feet line: solids and actors off that line soften with distance,
+which is how a room gains a near wall and a far one. Size in camera heights: one
+height is 10·(at - horizon)/scale model units, so the default ground gives six;
+a floor 40 units deep and walls 3 to 4 heights tall read as a room.
+
 5. SUBMIT — call submit_play with the play id. It validates that every
    reference resolves and persists the resolved play; exact errors return for
    you to fix and resubmit.

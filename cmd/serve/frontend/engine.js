@@ -67,10 +67,276 @@
 
   function rRange(pair, rng) { return pair[0] + (pair[1] - pair[0]) * rng(); }
 
+  // ── Paint ──────────────────────────────────────────────────────────────
+  // A stop is #rrggbb plus an optional opacity; CSS needs rgba() for alpha.
+  function stopColor(stop) {
+    var hex = stop.color || '#888888';
+    var a = (stop.opacity === undefined || stop.opacity === null) ? 1 : stop.opacity;
+    if (a >= 1) return hex;
+    var r = parseInt(hex.substr(1, 2), 16);
+    var g = parseInt(hex.substr(3, 2), 16);
+    var b = parseInt(hex.substr(5, 2), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
+
+  // A gradient in the shape's own box. Linear angles follow CSS: 0deg points
+  // up and the angle runs clockwise. Radial radii are fractions of the box,
+  // so one fill reads the same on a rect and on its clip path.
+  function fillCss(fill) {
+    var stops = [];
+    var list = fill.stops || [];
+    for (var i = 0; i < list.length; i++) {
+      stops.push(stopColor(list[i]) + ' ' + (list[i].at * 100) + '%');
+    }
+    if (fill.type === 'radial') {
+      var at = fill.at || [0.5, 0.5];
+      var r = (fill.r === undefined ? 0.5 : fill.r) * 100;
+      return 'radial-gradient(ellipse ' + r + '% ' + r + '% at ' +
+        (at[0] * 100) + '% ' + (at[1] * 100) + '%, ' + stops.join(', ') + ')';
+    }
+    return 'linear-gradient(' + (fill.angle || 0) + 'deg, ' + stops.join(', ') + ')';
+  }
+
+  // ── Depth ──────────────────────────────────────────────────────────────
+  // A ground plane is the pinhole projection of a flat floor: a ground point
+  // at distance z lands y - horizon = f·h/z on screen and covers 1/z of it,
+  // so scale = scale_at·(y - horizon)/(at - horizon). The stage declares the
+  // three numbers; the playwright authors only y.
+  function groundScale(ground, y) {
+    var span = ground.at - ground.horizon;
+    if (!(span > 0)) return 0;
+    var s = ground.scale * (y - ground.horizon) / span;
+    return s > 0 ? s : 0;
+  }
+
+  // ── Solids: one camera, one light, painter's order ─────────────────────
+  // The ground is a full pinhole camera once it states how far the `at` line
+  // lies. With z in camera heights, the focal length is f = span·z, one model
+  // unit covers k = 0.1·scale/span camera heights, and an instance standing at
+  // y has depth ζ = f/(y − horizon). A model point (x, y, z) — +x right, +y
+  // down, +z away — then lands at
+  //   x' = 0.5 + f·(X + k·x) / (aspect·(ζ + k·z))
+  //   y' = horizon + f·(1 + k·y) / (ζ + k·z)
+  // and the 2D rig is exactly the z = 0 slice of that map.
+  function camera(ground) {
+    var span = ground.at - ground.horizon;
+    var z = ground.z > 0 ? ground.z : 1;
+    return { horizon: ground.horizon, f: span * z, k: 0.1 * ground.scale / span };
+  }
+
+  // An instance's placement in camera heights: its depth and its lateral
+  // offset. Null at or behind the horizon, where the projection has no depth.
+  function instanceWorld(cam, aspect, x, y) {
+    var dz = y - cam.horizon;
+    if (!(dz > 0)) return null;
+    var zeta = cam.f / dz;
+    return { zeta: zeta, x: (x - 0.5) * aspect * zeta / cam.f };
+  }
+
+  // One model point as a stage fraction plus the depth the painter sorts by.
+  // Null when the point is behind the camera: such a solid is skipped whole,
+  // never torn across the near plane.
+  function projectPoint(cam, world, aspect, p) {
+    var zw = world.zeta + cam.k * p[2];
+    if (!(zw > 0.05)) return null;
+    return {
+      x: 0.5 + cam.f * (world.x + cam.k * p[0]) / (aspect * zw),
+      y: cam.horizon + cam.f * (1 + cam.k * p[1]) / zw,
+      depth: zw
+    };
+  }
+
+  // The camera's position in a model's own frame, in model units: the stage
+  // camera sits one camera height above the floor and at z = 0.
+  function cameraLocal(cam, world) {
+    return { x: -world.x / cam.k, y: -1 / cam.k, z: -world.zeta / cam.k };
+  }
+
+  // Depth of field: the feet line the play names stays sharp, and a surface
+  // blurs with its distance from that line's depth. The focus is a line, not a
+  // point, so the whole floor plane at that line reads sharp.
+  function focusDepth(cam, dof) {
+    var span = dof.at - cam.horizon;
+    return span > 0 ? cam.f / span : 0;
+  }
+
+  function dofBlur(focus, dof, depth) {
+    if (!dof) return 0;
+    var reach = dof.range * focus;
+    if (!(reach > 0)) return 0;
+    return dof.blur * clamp(Math.abs(depth - focus) / reach, 0, 1);
+  }
+
+  // A nearer surface takes a larger z-index. Every face and every instance is
+  // placed on the one scale the stage budget defines, so the set and the actors
+  // interleave by depth. An instance with no depth — one that floats above the
+  // horizon — sits at the back, which is where a backdrop belongs.
+  function depthLayer(budget, depth) {
+    if (!(budget > 0) || !(depth > 0)) return 0;
+    return Math.max(1, Math.round((budget - depth) * 1000) + 1);
+  }
+
+  // A face nearer than this is cut at the near plane rather than skipped: a
+  // surface that passes the camera becomes a shorter polygon, never a hole.
+  var NEAR = 0.5;
+
+  // Sutherland–Hodgman against one half-space: keep the part of a polygon with
+  // z at or beyond zmin.
+  function clipNear(pts, zmin) {
+    var i, inside = true;
+    for (i = 0; i < pts.length && inside; i++) inside = pts[i][2] >= zmin;
+    if (inside) return pts;
+    var out = [];
+    for (i = 0; i < pts.length; i++) {
+      var a = pts[i], b = pts[(i + 1) % pts.length];
+      var ain = a[2] >= zmin, bin = b[2] >= zmin;
+      var t = ain === bin ? 0 : (zmin - a[2]) / (b[2] - a[2]);
+      if (bin) {
+        if (!ain) out.push([lerp(a[0], b[0], t), lerp(a[1], b[1], t), zmin]);
+        out.push(b);
+      } else if (ain) {
+        out.push([lerp(a[0], b[0], t), lerp(a[1], b[1], t), zmin]);
+      }
+    }
+    return out;
+  }
+
+  function unitVec(v) {
+    var n = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) || 1;
+    return { x: v[0] / n, y: v[1] / n, z: v[2] / n };
+  }
+
+  // A quad's normal: the sign is arbitrary and unused — a quad is two-sided
+  // and lit on |n·l|.
+  function quadNormal(pts) {
+    var a = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]];
+    var b = [pts[2][0] - pts[1][0], pts[2][1] - pts[1][1], pts[2][2] - pts[1][2]];
+    return unitVec([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
+  }
+
+  // The faces of one solid, in model space, each with its outward normal. A
+  // box is its six faces; a prism its n sides plus two caps.
+  function solidFaces(s) {
+    var out = [];
+    var i, j;
+    if (s.type === 'quad') {
+      var c = s.corners || [];
+      if (c.length === 4) out.push({ pts: c, n: quadNormal(c), twoSided: true });
+      return out;
+    }
+    if (s.type === 'box') {
+      var at = s.at || [0, 0, 0];
+      var sz = s.size || [1, 1, 1];
+      var x0 = at[0], y0 = at[1], z0 = at[2];
+      var x1 = x0 + sz[0], y1 = y0 + sz[1], z1 = z0 + sz[2];
+      out.push({ pts: [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], n: { x: -1, y: 0, z: 0 } });
+      out.push({ pts: [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], n: { x: 1, y: 0, z: 0 } });
+      out.push({ pts: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], n: { x: 0, y: -1, z: 0 } });
+      out.push({ pts: [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], n: { x: 0, y: 1, z: 0 } });
+      out.push({ pts: [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], n: { x: 0, y: 0, z: -1 } });
+      out.push({ pts: [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], n: { x: 0, y: 0, z: 1 } });
+      return out;
+    }
+    if (s.type === 'prism') {
+      var sides = s.sides || 3;
+      var r = s.r || 1, h = s.h || 1;
+      var ax = s.at ? s.at[0] : 0, ay = s.at ? s.at[1] : 0, az = s.at ? s.at[2] : 0;
+      var ring = [];
+      for (i = 0; i < sides; i++) {
+        var a = PI2 * i / sides;
+        ring.push([ax + r * Math.cos(a), az + r * Math.sin(a)]);
+      }
+      for (j = 0; j < sides; j++) {
+        var p0 = ring[j], p1 = ring[(j + 1) % sides];
+        var am = PI2 * (j + 0.5) / sides;
+        out.push({
+          pts: [[p0[0], ay, p0[1]], [p1[0], ay, p1[1]], [p1[0], ay + h, p1[1]], [p0[0], ay + h, p0[1]]],
+          n: { x: Math.cos(am), y: 0, z: Math.sin(am) }
+        });
+      }
+      var top = [], bottom = [];
+      for (i = 0; i < sides; i++) {
+        top.push([ring[i][0], ay, ring[i][1]]);
+        bottom.push([ring[i][0], ay + h, ring[i][1]]);
+      }
+      out.push({ pts: top, n: { x: 0, y: -1, z: 0 } });
+      out.push({ pts: bottom, n: { x: 0, y: 1, z: 0 } });
+      return out;
+    }
+    return out;
+  }
+
+  // The stage's one light as a unit vector pointing at it, in model space.
+  function lightVector(light) {
+    var az = (light.az || 0) * DEG, el = (light.el || 0) * DEG;
+    return {
+      x: Math.sin(az) * Math.cos(el),
+      y: -Math.sin(el),
+      z: Math.cos(az) * Math.cos(el),
+      ambient: clamp(light.ambient || 0, 0, 1)
+    };
+  }
+
+  function hexRgb(hex) {
+    return {
+      r: parseInt(hex.substr(1, 2), 16),
+      g: parseInt(hex.substr(3, 2), 16),
+      b: parseInt(hex.substr(5, 2), 16)
+    };
+  }
+
+  function rgbHex(r, g, b) {
+    var out = '#';
+    var parts = [r, g, b];
+    for (var i = 0; i < 3; i++) {
+      var v = Math.round(clamp(parts[i], 0, 255));
+      out += (v < 16 ? '0' : '') + v.toString(16);
+    }
+    return out;
+  }
+
+  function hexShade(hex, tone) {
+    var c = hexRgb(hex);
+    return rgbHex(c.r * tone, c.g * tone, c.b * tone);
+  }
+
+  function hexMix(a, b, t) {
+    var ca = hexRgb(a), cb = hexRgb(b);
+    return rgbHex(lerp(ca.r, cb.r, t), lerp(ca.g, cb.g, t), lerp(ca.b, cb.b, t));
+  }
+
+  // A face's paint: the albedo dimmed by the face's lambert term, then mixed
+  // toward the haze. Both are build-time arithmetic — no per-frame filter —
+  // so the webOS floor still holds. Stop opacity is carried through untouched.
+  function shadeSolidPaint(color, fill, tone, haze, air) {
+    function finish(hex) {
+      var lit = hexShade(hex, tone);
+      return haze > 0 ? hexMix(lit, air, haze) : lit;
+    }
+    if (!fill) return { color: finish(color || '#888888') };
+    var stops = [];
+    for (var i = 0; i < fill.stops.length; i++) {
+      var s = fill.stops[i];
+      stops.push({ at: s.at, color: finish(s.color), opacity: s.opacity });
+    }
+    return {
+      fill: { type: fill.type, angle: fill.angle, at: fill.at, r: fill.r, stops: stops }
+    };
+  }
+
   // ── Tiny DOM helpers (transform/opacity only, per the webOS floor) ──────
   function setTransform(el, value) {
     el.style.webkitTransform = value;
     el.style.transform = value;
+  }
+
+  // Depth-of-field defocus. A filter is a paint cost, never an animation cost:
+  // the set writes it once at build and an actor writes it only when its feet
+  // line (and so its depth) moves.
+  function setBlur(el, px) {
+    var value = px < 0.05 ? '' : 'blur(' + px.toFixed(1) + 'px)';
+    el.style.webkitFilter = value;
+    el.style.filter = value;
   }
 
   // ── Parsing ─────────────────────────────────────────────────────────────
@@ -250,6 +516,7 @@
     var playSpec = parseSpec(playEnv);
     var assets = resolvedPlay.assets || {};
     var playSeed = (playSpec.seed === undefined || playSpec.seed === null) ? 0 : playSpec.seed;
+    var ground = playSpec.ground || null;
 
     // Asset tables: id@version → parsed spec, per kind.
     var table = {
@@ -734,13 +1001,25 @@
     // ── DOM construction ───────────────────────────────────────────────────
     function makeDiv() { return global.document.createElement('div'); }
 
+    // One authority for a paint, shared by rig attachments and solid faces: a
+    // gradient composites with the scene, so the background stays transparent;
+    // an opaque fallback would flatten every stop's alpha.
+    function applyPaint(el, color, fill) {
+      if (fill) {
+        el.style.background = 'transparent';
+        el.style.backgroundImage = fillCss(fill);
+      } else {
+        el.style.background = color || '#888';
+      }
+    }
+
     function buildAttachmentEl(att, u) {
       var el = makeDiv();
       el.style.position = 'absolute';
       el.style.left = '0px';
       el.style.top = '0px';
-      el.style.background = att.shape.color || '#888';
       var sh = att.shape;
+      applyPaint(el, sh.color, sh.fill);
       if (sh.type === 'ellipse') {
         el.style.width = (sh.w || 0) * u + 'px';
         el.style.height = (sh.h || 0) * u + 'px';
@@ -856,6 +1135,12 @@
     var instances = [];
     var instancesById = {};
     var seq = 0; // activation sequence: later-started clips win conflicts
+    // The camera and the focus live for the whole play: the set is projected
+    // once, the actors are re-focused on every pose.
+    var stageCam = null;
+    var stageDof = null;
+    var stageFocus = 0;
+    var stageDepth = 0;
 
     function buildInstance(pi) {
       var env = table.models[pi.model];
@@ -913,6 +1198,131 @@
       }
     }
 
+    // ── The 3D set ─────────────────────────────────────────────────────────
+    // Solids are painted once, at build: the projection, the lighting and the
+    // depth order are arithmetic on declared numbers, so a frame costs what the
+    // 2D rig already costs. A solid is world-sized — the instance scale never
+    // touches it — and it stays where its instance was authored, so it does not
+    // follow a tween. Faces and instances share one depth budget, so a prop can
+    // stand in front of an actor and an actor can stand behind one.
+    function worldFace(face, cam, world, aspect, lens) {
+      var light = lens.light, atmo = lens.atmo;
+      // Cut at the near plane first, so a surface passing the camera becomes a
+      // shorter polygon instead of a vanished one.
+      var corners = clipNear(face.pts, (NEAR - world.zeta) / cam.k);
+      if (corners.length < 3) return null;
+      var pts = [];
+      var depth = 0;
+      var far = 0;
+      var cx = 0, cy = 0, cz = 0;
+      var i, p, proj;
+      for (i = 0; i < corners.length; i++) {
+        p = corners[i];
+        proj = projectPoint(cam, world, aspect, p);
+        if (!proj) return null;
+        pts.push(proj);
+        depth += proj.depth;
+        if (proj.depth > far) far = proj.depth;
+        cx += p[0]; cy += p[1]; cz += p[2];
+      }
+      var n = corners.length;
+      depth /= n;
+      // A closed solid culls the faces that point away from the camera; a
+      // quad is two-sided and always drawn.
+      var eye = cameraLocal(cam, world);
+      var view = unitVec([eye.x - cx / n, eye.y - cy / n, eye.z - cz / n]);
+      if (!face.twoSided && face.n.x * view.x + face.n.y * view.y + face.n.z * view.z <= 0) {
+        return null;
+      }
+      var lambert = Math.abs(face.n.x * light.x + face.n.y * light.y + face.n.z * light.z);
+      var tone = light.ambient + (1 - light.ambient) * clamp(lambert, 0, 1);
+      var haze = atmo ? 1 - Math.exp(-atmo.density * depth) : 0;
+      return {
+        pts: pts,
+        depth: depth,
+        far: far,
+        blur: dofBlur(lens.focus, lens.dof, depth),
+        paint: shadeSolidPaint(face.color, face.fill, tone, haze, atmo ? atmo.color : '#000000')
+      };
+    }
+
+    // One face as a div: the box of its projected corners, clipped to their
+    // polygon, painted by the same gradient code the rig uses.
+    function faceEl(f) {
+      var minX = f.pts[0].x, maxX = minX, minY = f.pts[0].y, maxY = minY;
+      var i, k;
+      for (i = 1; i < f.pts.length; i++) {
+        minX = Math.min(minX, f.pts[i].x); maxX = Math.max(maxX, f.pts[i].x);
+        minY = Math.min(minY, f.pts[i].y); maxY = Math.max(maxY, f.pts[i].y);
+      }
+      var x0 = minX * W, y0 = minY * H;
+      var w = (maxX - minX) * W, h = (maxY - minY) * H;
+      var el = makeDiv();
+      el.style.position = 'absolute';
+      el.style.left = x0 + 'px';
+      el.style.top = y0 + 'px';
+      el.style.width = Math.max(w, 1) + 'px';
+      el.style.height = Math.max(h, 1) + 'px';
+      el.style.zIndex = String(depthLayer(stageDepth, f.far));
+      var poly = [];
+      for (k = 0; k < f.pts.length; k++) {
+        poly.push(((f.pts[k].x * W - x0) / (w || 1)) * 100 + '% ' + ((f.pts[k].y * H - y0) / (h || 1)) * 100 + '%');
+      }
+      el.style.clipPath = 'polygon(' + poly.join(',') + ')';
+      el.style.webkitClipPath = 'polygon(' + poly.join(',') + ')';
+      if (f.blur > 0.05) setBlur(el, f.blur);
+      applyPaint(el, f.paint.color, f.paint.fill);
+      return el;
+    }
+
+    function buildWorld() {
+      if (!ground) return;
+      var cam = camera(ground);
+      var aspect = W / H;
+      stageCam = cam;
+      stageDof = playSpec.depthOfField || null;
+      if (stageDof) stageFocus = focusDepth(cam, stageDof);
+      var lens = {
+        light: lightVector(playSpec.light || { az: -35, el: 40, ambient: 0.35 }),
+        atmo: playSpec.atmosphere || null,
+        dof: stageDof,
+        focus: stageFocus
+      };
+      var faces = [];
+      for (var i = 0; i < instances.length; i++) {
+        var pi = instances[i];
+        var solids = (pi.spec && pi.spec.geometry) || [];
+        if (!solids.length) continue;
+        var world = instanceWorld(cam, aspect, pi.x, pi.y);
+        if (!world) continue; // at or behind the horizon: nothing to project
+        for (var s = 0; s < solids.length; s++) {
+          var raw = solidFaces(solids[s]);
+          for (var r = 0; r < raw.length; r++) {
+            raw[r].color = solids[s].color;
+            raw[r].fill = solids[s].fill;
+            var built = worldFace(raw[r], cam, world, aspect, lens);
+            if (built) faces.push(built);
+          }
+        }
+      }
+      // The depth budget: the farthest corner any surface or actor reaches. One
+      // number for the whole stage, so faces and instances order against each
+      // other instead of one layer winning by construction.
+      for (var d = 0; d < faces.length; d++) {
+        if (faces[d].far > stageDepth) stageDepth = faces[d].far;
+      }
+      for (var a = 0; a < instances.length; a++) {
+        var place = instanceWorld(cam, aspect, instances[a].x, instances[a].y);
+        instances[a].depth = place ? place.zeta : 0;
+        if (instances[a].depth > stageDepth) stageDepth = instances[a].depth;
+      }
+      // Painter's order far to near. A face is sorted by its farthest corner:
+      // a floor reaches to the horizon, so it must lie under the props that
+      // stand on it however near their own average depth is.
+      faces.sort(function(a, b) { return (b.far - a.far) || (b.depth - a.depth); });
+      for (var f = 0; f < faces.length; f++) worldEl.appendChild(faceEl(faces[f]));
+    }
+
     // ── Timeline sequencing ────────────────────────────────────────────────
     // Stable order: same-at entries run concurrently and apply in authored
     // order (later-authored wins on channel conflicts). The sort key carries
@@ -968,6 +1378,10 @@
         if (to.rot !== undefined) rot = lerp(tw.from.rot, to.rot, f);
         if (to.scale !== undefined) scale = lerp(tw.from.scale, to.scale, f);
       }
+      // The ground is the only authority for scale on a grounded stage: the
+      // feet line is animated, so the scale is derived after the tween, on
+      // every frame. (STAGE.md, "ground")
+      if (pi.ground) scale = groundScale(pi.ground, y);
       return { x: x, y: y, rot: rot, scale: scale };
     }
 
@@ -1116,6 +1530,30 @@
     function applyTween(pi, now) {
       var pose = poseAt(pi, now);
       setTransform(pi.el, 'translate(' + pose.x * W + 'px,' + pose.y * H + 'px) rotate(' + pose.rot + 'deg) scale(' + pose.scale + ',' + pose.scale + ')');
+      focusInstance(pi, pose);
+      layerInstance(pi, pose);
+    }
+
+    // An actor's depth is its feet line's depth, so a walk into the distance
+    // defocuses it against a fixed focus line.
+    function focusInstance(pi, pose) {
+      if (!stageDof || !stageCam) return;
+      var dz = pose.y - stageCam.horizon;
+      if (!(dz > 0)) return;
+      var blur = dofBlur(stageFocus, stageDof, stageCam.f / dz);
+      if (Math.abs(blur - (pi.blur || 0)) < 0.2) return;
+      pi.blur = blur;
+      setBlur(pi.el, blur);
+    }
+
+    // An actor shares the set's depth order, so a walk behind a prop hides it.
+    function layerInstance(pi, pose) {
+      if (!stageDepth || !stageCam) return;
+      var dz = pose.y - stageCam.horizon;
+      var layer = dz > 0 ? depthLayer(stageDepth, stageCam.f / dz) : 0;
+      if (layer === pi.layer) return;
+      pi.layer = layer;
+      pi.el.style.zIndex = String(layer);
     }
 
     function step(now) {
@@ -1135,6 +1573,18 @@
     stageEl.style.height = H + 'px';
     el.appendChild(stageEl);
 
+    // The set's own layer: solids are world geometry, already projected, so no
+    // instance transform touches them. Depth, not this layer, orders them
+    // against the actors.
+    var worldEl = makeDiv();
+    worldEl.setAttribute('data-world', 'troupe');
+    worldEl.style.position = 'absolute';
+    worldEl.style.left = '0px';
+    worldEl.style.top = '0px';
+    worldEl.style.width = W + 'px';
+    worldEl.style.height = H + 'px';
+    stageEl.appendChild(worldEl);
+
     var playInsts = playSpec.instances || [];
     for (var piIdx = 0; piIdx < playInsts.length; piIdx++) {
       var pi = playInsts[piIdx];
@@ -1142,14 +1592,19 @@
         id: pi.id,
         model: pi.model,
         role: pi.role || 'actor',
-        scale: pi.scale || 1,
+        scale: pi.scale === undefined ? 1 : pi.scale,
         x: pi.x || 0,
         y: pi.y || 0,
+        // An instance that states a scale is not standing on the floor: the
+        // ground derives the scale only where the play left it out.
+        ground: (ground && pi.scale === undefined) ? ground : null,
         voice: pi.voice || null,
         sound: pi.sound || null,
         activeClips: [],
         gag: null,
         tween: null,
+        blur: 0,
+        layer: null,
         spec: null,
         node: null,
         bones: null,
@@ -1162,6 +1617,7 @@
       instancesById[rec.id] = rec;
     }
     for (var bi = 0; bi < instances.length; bi++) buildInstance(instances[bi]);
+    buildWorld();
 
     // Total duration estimate for the simulator: last timeline entry plus its
     // clip/gag/tween span (one loop cycle for looping clips).

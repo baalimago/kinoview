@@ -1,0 +1,123 @@
+{
+  "play": {
+    "kind": "play",
+    "id": "depth_20261212T120000Z",
+    "status": "submitted",
+    "author": "lab",
+    "provenance": "2026-12-12 depth reference: one camera, one light, one set",
+    "spec": {
+      "ground": { "horizon": 0.42, "at": 0.90, "scale": 0.80, "z": 3 },
+      "light": { "az": -35, "el": 40, "ambient": 0.35 },
+      "atmosphere": { "color": "#c8d4e0", "density": 0.06 },
+      "depthOfField": { "at": 0.90, "range": 1.0, "blur": 2.0 },
+      "instances": [
+        { "id": "room", "model": "room@1", "role": "set", "x": 0.5, "y": 0.90 },
+        { "id": "cat", "model": "cat@1", "role": "actor", "x": 0.46, "y": 0.90 },
+        { "id": "dog", "model": "cat@1", "role": "actor", "x": 0.58, "y": 0.76 }
+      ],
+      "timeline": []
+    }
+  },
+  "assets": {
+    "models": {
+      "room@1": {
+        "kind": "model",
+        "id": "room",
+        "version": 1,
+        "status": "draft",
+        "author": "lab",
+        "provenance": "2026-12-12 depth reference: a floor, three walls, a block and a column",
+        "spec": {
+          "geometry": [
+            {
+              "type": "quad",
+              "corners": [[-22, 0, -14], [22, 0, -14], [22, 0, 42], [-22, 0, 42]],
+              "fill": { "type": "linear", "angle": 0, "stops": [
+                { "at": 0, "color": "#938e82" },
+                { "at": 1, "color": "#585650" }
+              ] }
+            },
+            {
+              "type": "quad",
+              "corners": [[-22, -24, 42], [22, -24, 42], [22, 0, 42], [-22, 0, 42]],
+              "fill": { "type": "linear", "angle": 0, "stops": [
+                { "at": 0, "color": "#97a3b2" },
+                { "at": 1, "color": "#4b5561" }
+              ] }
+            },
+            {
+              "type": "quad",
+              "corners": [[-22, -24, 6], [-22, -24, 42], [-22, 0, 42], [-22, 0, 6]],
+              "fill": { "type": "linear", "angle": 0, "stops": [
+                { "at": 0, "color": "#6d7783" },
+                { "at": 1, "color": "#8d97a4" }
+              ] }
+            },
+            {
+              "type": "quad",
+              "corners": [[22, -24, 6], [22, -24, 42], [22, 0, 42], [22, 0, 6]],
+              "fill": { "type": "linear", "angle": 0, "stops": [
+                { "at": 0, "color": "#6d7783" },
+                { "at": 1, "color": "#8d97a4" }
+              ] }
+            },
+            { "type": "box", "at": [-16, -4, 10], "size": [14, 4, 8], "color": "#8a6f4e" },
+            { "type": "prism", "at": [17, -22, 26], "r": 1.8, "h": 22, "sides": 12, "color": "#6d5a44" },
+            { "type": "prism", "at": [17, -22, 26], "r": 3.0, "h": 0.9, "sides": 12, "color": "#7d6a52" }
+          ]
+        }
+      },
+      "cat@1": {
+        "kind": "model",
+        "id": "cat",
+        "version": 1,
+        "status": "draft",
+        "author": "lab",
+        "provenance": "2026-12-12 depth reference: a standing billboard actor",
+        "spec": {
+          "bones": [
+            { "id": "root", "parent": null, "x": 0, "y": 0, "rot": 0, "length": 0 },
+            { "id": "spine", "parent": "root", "x": 0, "y": -1.4, "rot": 0, "length": 0 },
+            { "id": "head", "parent": "spine", "x": 0, "y": -1.5, "rot": 0, "length": 0 }
+          ],
+          "attachments": [
+            {
+              "id": "torso", "slot": "body", "bone": "spine", "x": -1.7, "y": -1.1,
+              "shape": { "type": "ellipse", "w": 3.4, "h": 2.3, "fill": {
+                "type": "radial", "at": [0.35, 0.28], "r": 0.85, "stops": [
+                  { "at": 0, "color": "#d8a066" },
+                  { "at": 0.55, "color": "#a4712f" },
+                  { "at": 1, "color": "#5d3a13" }
+                ] } }
+            },
+            {
+              "id": "skull", "slot": "head", "bone": "head", "x": -0.9, "y": -0.5,
+              "shape": { "type": "ellipse", "w": 1.6, "h": 1.6, "fill": {
+                "type": "radial", "at": [0.35, 0.3], "r": 0.75, "stops": [
+                  { "at": 0, "color": "#dfae74" },
+                  { "at": 1, "color": "#69400f" }
+                ] } }
+            },
+            {
+              "id": "back", "slot": "backLeg", "bone": "root", "x": 0.9, "y": -1.5,
+              "shape": { "type": "rect", "w": 0.6, "h": 1.5, "radius": 0.2, "color": "#5b3a12" }
+            },
+            {
+              "id": "front", "slot": "frontLeg", "bone": "root", "x": -1.5, "y": -1.5,
+              "shape": { "type": "rect", "w": 0.6, "h": 1.5, "radius": 0.2, "color": "#5b3a12" }
+            },
+            {
+              "id": "tail", "slot": "tail", "bone": "spine", "x": 1.5, "y": -1.0,
+              "shape": { "type": "rect", "w": 0.4, "h": 1.7, "radius": 0.2, "color": "#7a4a17" }
+            }
+          ],
+          "skins": { "default": { "body": "torso", "head": "skull", "backLeg": "back", "frontLeg": "front", "tail": "tail" } }
+        }
+      }
+    },
+    "voices": {},
+    "sounds": {},
+    "clips": {},
+    "gags": {}
+  }
+}

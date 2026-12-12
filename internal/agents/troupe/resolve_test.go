@@ -219,6 +219,36 @@ func TestResolvePlay_MissingReference(t *testing.T) {
 	}
 }
 
+// TestResolvePlay_SolidsNeedCamera pins the one cross-file rule geometry adds:
+// a solid is projected through the play's ground, so a play that instantiates
+// a model with geometry must declare one, and the refusal says so.
+func TestResolvePlay_SolidsNeedCamera(t *testing.T) {
+	const playID = "story_20260901T120000Z"
+	room := `{"kind":"model","id":"room","version":1,"status":"draft","author":"fixture","provenance":"fixture","spec":{"geometry":[{"type":"box","at":[-4,0,-4],"size":[8,1,8],"color":"#808080"}]}}`
+	play := func(camera string) string {
+		return `{"kind":"play","id":"` + playID + `","status":"draft","author":"fixture","provenance":"fixture","spec":{` + camera +
+			`"instances":[{"id":"room","model":"room@1","role":"set","x":0.5,"y":0.9,"scale":1}],"timeline":[]}}`
+	}
+	snap := snapshotFromTestdata(t)
+	snap["models/room@1.json"] = []byte(room)
+
+	snap["plays/"+playID+".json"] = []byte(play(""))
+	_, err := ResolvePlay(snap, playID)
+	if err == nil || !strings.Contains(err.Error(), "needs a ground") {
+		t.Fatalf("err = %v, want a refusal naming the missing ground", err)
+	}
+
+	snap["plays/"+playID+".json"] = []byte(play(`"ground":{"horizon":0.42,"at":0.90,"scale":0.80,"z":2},` +
+		`"depthOfField":{"at":0.90,"range":1.0,"blur":2.0},`))
+	resolved, err := ResolvePlay(snap, playID)
+	if err != nil {
+		t.Fatalf("ResolvePlay with a ground = %v, want a resolved play", err)
+	}
+	if !strings.Contains(string(resolved.Play.Spec), "depthOfField") {
+		t.Errorf("the resolved play dropped the stage focus, so the engine cannot read it")
+	}
+}
+
 // TestResolvePlay_RejectsWorktree covers the worktree-level rejections: a
 // filename/envelope mismatch anywhere blocks the play, and a conflict-marked
 // file — asset, note or index — is flagged, never parsed.
