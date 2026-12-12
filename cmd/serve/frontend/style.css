@@ -578,6 +578,13 @@ body {
   transition: opacity 0.4s ease;
 }
 
+.cue-canvas {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+  z-index: 2;
+}
+
 /* Hero placeholder */
 .hero-section {
   position: absolute;

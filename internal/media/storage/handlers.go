@@ -295,6 +295,79 @@ func (s *store) StreamHandlerFunc() http.HandlerFunc {
 	}
 }
 
+type bitmapCueManager interface {
+	CueSheet(item model.Item, streamIndex int) (model.CueSheet, error)
+	CueImagePath(item model.Item, streamIndex int, name string) (string, error)
+}
+
+// CueSheetHandlerFunc serves the timing manifest for one bitmap subtitle stream.
+func (s *store) CueSheetHandlerFunc() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		item, streamIndex, ok := s.cueRequest(w, r)
+		if !ok {
+			return
+		}
+		manager, ok := s.subtitleManager.(bitmapCueManager)
+		if !ok {
+			http.Error(w, "bitmap subtitles unavailable", http.StatusNotImplemented)
+			return
+		}
+		sheet, err := manager.CueSheet(item, streamIndex)
+		if err != nil {
+			ancli.Errf("failed to extract bitmap subtitle cues: %v", err)
+			http.Error(w, "failed to extract bitmap subtitle cues", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(sheet); err != nil {
+			http.Error(w, "failed to encode bitmap subtitle cues", http.StatusInternalServerError)
+		}
+	}
+}
+
+// CueImageHandlerFunc serves one PNG referenced by a bitmap cue manifest.
+func (s *store) CueImageHandlerFunc() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		item, streamIndex, ok := s.cueRequest(w, r)
+		if !ok {
+			return
+		}
+		manager, ok := s.subtitleManager.(bitmapCueManager)
+		if !ok {
+			http.Error(w, "bitmap subtitles unavailable", http.StatusNotImplemented)
+			return
+		}
+		imagePath, err := manager.CueImagePath(item, streamIndex, r.PathValue("image"))
+		if err != nil {
+			http.Error(w, "invalid cue image", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		http.ServeFile(w, r, imagePath)
+	}
+}
+
+func (s *store) cueRequest(w http.ResponseWriter, r *http.Request) (model.Item, int, bool) {
+	vid := r.PathValue("vid")
+	if vid == "" {
+		http.Error(w, "missing video id", http.StatusBadRequest)
+		return model.Item{}, 0, false
+	}
+	streamIndex, err := strconv.Atoi(r.PathValue("stream_idx"))
+	if err != nil {
+		http.Error(w, "invalid stream index", http.StatusBadRequest)
+		return model.Item{}, 0, false
+	}
+	s.cacheMu.RLock()
+	item, ok := s.cache[vid]
+	s.cacheMu.RUnlock()
+	if !ok {
+		http.NotFound(w, r)
+		return model.Item{}, 0, false
+	}
+	return item, streamIndex, true
+}
+
 func (s *store) ImageHandlerFunc() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")

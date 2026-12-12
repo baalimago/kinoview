@@ -621,6 +621,70 @@ func Test_store_StreamHandlerFunc(t *testing.T) {
 	})
 }
 
+func Test_store_BitmapCueHandlers(t *testing.T) {
+	imagePath := path.Join(t.TempDir(), "0001.png")
+	if err := os.WriteFile(imagePath, []byte("png-data"), 0o644); err != nil {
+		t.Fatalf("write cue image: %v", err)
+	}
+	s := newTestStore(t)
+	s.cache = map[string]model.Item{"video": {ID: "video", MIMEType: "video/mp4"}}
+	s.subtitleManager = &mockSubtitleManager{
+		cueSheet: model.CueSheet{
+			Width: 1920, Height: 1080,
+			Cues: []model.SubtitleCue{{Start: 1, End: 2, Image: "0001.png"}},
+		},
+		cueImagePath: imagePath,
+	}
+
+	t.Run("JSON endpoint", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/gallery/streams/video/cues/2", nil)
+		req.SetPathValue("vid", "video")
+		req.SetPathValue("stream_idx", "2")
+		rr := httptest.NewRecorder()
+		s.CueSheetHandlerFunc().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("Content-Type"); got != "application/json" {
+			t.Fatalf("Content-Type = %q", got)
+		}
+		var sheet model.CueSheet
+		if err := json.Unmarshal(rr.Body.Bytes(), &sheet); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if len(sheet.Cues) != 1 || sheet.Cues[0].Image != "0001.png" {
+			t.Fatalf("sheet = %#v", sheet)
+		}
+	})
+
+	t.Run("PNG endpoint", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/gallery/streams/video/cues/2/0001.png", nil)
+		req.SetPathValue("vid", "video")
+		req.SetPathValue("stream_idx", "2")
+		req.SetPathValue("image", "0001.png")
+		rr := httptest.NewRecorder()
+		s.CueImageHandlerFunc().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK || rr.Body.String() != "png-data" {
+			t.Fatalf("status = %d body = %q", rr.Code, rr.Body.String())
+		}
+		if got := rr.Header().Get("Content-Type"); got != "image/png" {
+			t.Fatalf("Content-Type = %q", got)
+		}
+	})
+
+	t.Run("path traversal rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.SetPathValue("vid", "video")
+		req.SetPathValue("stream_idx", "2")
+		req.SetPathValue("image", "../secret.png")
+		rr := httptest.NewRecorder()
+		s.CueImageHandlerFunc().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rr.Code)
+		}
+	})
+}
+
 func Test_store_StreamListHandlerFunc(t *testing.T) {
 	t.Parallel()
 	s := NewStore(WithStorePath(t.TempDir()))

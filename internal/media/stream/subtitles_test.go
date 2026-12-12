@@ -188,6 +188,118 @@ func TestExtractSubtitles(t *testing.T) {
 	}
 }
 
+// A bitmap subtitle codec (PGS) cannot be converted to WebVTT: ffmpeg fails
+// after opening the output file and leaves it empty. That empty file must not
+// be cached as a finished extraction, otherwise every later request serves an
+// empty track (worklog 2026-12-12-subtitle-cache).
+func TestExtractSubtitles_EmptyFfmpegOutputIsNotCached(t *testing.T) {
+	storePath := t.TempDir()
+	runs := 0
+	mr := &mockRunner{
+		runErrMap: map[string]error{"ffmpeg": errors.New("Subtitle encoding currently only possible from text to text or bitmap to bitmap")},
+		runCallback: func(name string, args ...string) error {
+			runs++
+			outPath := args[len(args)-1]
+			return os.WriteFile(outPath, nil, 0o644)
+		},
+	}
+	m, err := NewManager(withRunner(mr), WithStoragePath(storePath))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	item := model.Item{ID: "pgs-id", Path: "episode.mkv", Name: "episode.mkv"}
+	if _, err := m.ExtractSubtitles(item, "2"); err == nil {
+		t.Fatal("expected an error for a bitmap subtitle stream, got nil")
+	}
+
+	if _, err := os.Stat(filepath.Join(storePath, "pgs-id_2.vtt")); !os.IsNotExist(err) {
+		t.Fatalf("empty extraction must not be stored, stat err = %v", err)
+	}
+
+	if _, err := m.ExtractSubtitles(item, "2"); err == nil {
+		t.Fatal("expected the retry to report the same failure, got nil")
+	}
+	if runs != 2 {
+		t.Fatalf("ffmpeg runs = %d, want 2 (a cached empty file must not short-circuit)", runs)
+	}
+}
+
+// An empty file left behind by an older failed extraction is repaired by
+// extracting again instead of being served as a finished subtitle.
+func TestExtractSubtitles_RepairsEmptyCachedFile(t *testing.T) {
+	storePath := t.TempDir()
+	poisoned := filepath.Join(storePath, "pgs-id_2.vtt")
+	if err := os.WriteFile(poisoned, nil, 0o644); err != nil {
+		t.Fatalf("seed poisoned cache: %v", err)
+	}
+
+	mr := &mockRunner{
+		runErrMap: map[string]error{},
+		runCallback: func(name string, args ...string) error {
+			return os.WriteFile(args[len(args)-1], []byte("WEBVTT\n"), 0o644)
+		},
+	}
+	m, err := NewManager(withRunner(mr), WithStoragePath(storePath))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	got, err := m.ExtractSubtitles(model.Item{ID: "pgs-id", Path: "episode.mkv"}, "2")
+	if err != nil {
+		t.Fatalf("ExtractSubtitles: %v", err)
+	}
+	if got != poisoned {
+		t.Fatalf("path = %q, want %q", got, poisoned)
+	}
+	content, err := os.ReadFile(got)
+	if err != nil {
+		t.Fatalf("read repaired file: %v", err)
+	}
+	if string(content) != "WEBVTT\n" {
+		t.Fatalf("content = %q, want the extracted cues", content)
+	}
+}
+
+// Bitmap subtitles stay listed and tell the browser to use the cue canvas.
+func TestFind_MarksBitmapSubtitles(t *testing.T) {
+	probe := `{"streams":[
+		{"index":0,"codec_type":"video","codec_name":"hevc"},
+		{"index":1,"codec_type":"audio","codec_name":"eac3"},
+		{"index":2,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"},
+		{"index":3,"codec_type":"subtitle","codec_name":"subrip"}
+	]}`
+	mr := &mockRunner{outputMap: map[string][]byte{"ffprobe": []byte(probe)}}
+	m, err := NewManager(withRunner(mr), WithStoragePath(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	info, err := m.Find(model.Item{ID: "show-id", Path: filepath.Join(t.TempDir(), "ep.mkv"), Name: "ep.mkv"})
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	foundBitmap := false
+	foundText := false
+	for _, s := range info.Streams {
+		if s.CodecName == "hdmv_pgs_subtitle" {
+			foundBitmap = true
+			if !s.Bitmap {
+				t.Fatalf("bitmap subtitle stream is not marked: %+v", s)
+			}
+		}
+		if s.CodecName == "subrip" {
+			foundText = true
+			if s.Bitmap {
+				t.Fatalf("text subtitle stream is marked bitmap: %+v", s)
+			}
+		}
+	}
+	if !foundBitmap || !foundText {
+		t.Fatalf("stream list bitmap=%v text=%v", foundBitmap, foundText)
+	}
+}
+
 func TestDefaultRunner(t *testing.T) {
 	// Simple integration test for the default runner helper
 	// Expecting "echo" to exist on the system running tests

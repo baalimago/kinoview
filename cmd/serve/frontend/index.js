@@ -437,7 +437,7 @@ function loadStreams(id) {
 
             if (subMenu) {
               const btn = createDropdownItem(title, () => {
-                selectSubtitle(i.index);
+                selectSubtitle(i.index, i.bitmap === true);
                 updateActiveItem(subMenu, btn);
               });
               subMenu.appendChild(btn);
@@ -504,15 +504,125 @@ function selectAudio(index) {
   console.log(`Selected audio stream: ${index}`);
 }
 
-function selectSubtitle(id) {
+let bitmapCueState = null;
+let bitmapCueFrame = 0;
+let bitmapCueRequest = 0;
+
+function disableTextSubtitle() {
+  const track = document.getElementById("subs");
+  if (!track) return;
+  track.src = "";
+  track.removeAttribute("src");
+  if (track.track) track.track.mode = "disabled";
+}
+
+function clearBitmapSubtitle() {
+  bitmapCueRequest++;
+  bitmapCueState = null;
+  if (bitmapCueFrame) cancelAnimationFrame(bitmapCueFrame);
+  bitmapCueFrame = 0;
+  const canvas = document.getElementById("cueCanvas");
+  if (!canvas) return;
+  canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  canvas.style.display = "none";
+}
+
+function sizeCueCanvas() {
+  const video = document.getElementById("screen");
+  const canvas = document.getElementById("cueCanvas");
+  if (!video || !canvas || !video.videoWidth || !video.videoHeight) return;
+  const videoRect = video.getBoundingClientRect();
+  // display:none clears offsetParent, so measure against the player directly.
+  const parentRect = canvas.parentElement.getBoundingClientRect();
+  const contentRatio = video.videoWidth / video.videoHeight;
+  const boxRatio = videoRect.width / videoRect.height;
+  let width = videoRect.width;
+  let height = videoRect.height;
+  let left = videoRect.left;
+  let top = videoRect.top;
+  if (boxRatio > contentRatio) {
+    width = height * contentRatio;
+    left += (videoRect.width - width) / 2;
+  } else {
+    height = width / contentRatio;
+    top += (videoRect.height - height) / 2;
+  }
+  canvas.style.left = `${left - parentRect.left}px`;
+  canvas.style.top = `${top - parentRect.top}px`;
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  if (bitmapCueState) {
+    if (canvas.width !== bitmapCueState.sheet.width) canvas.width = bitmapCueState.sheet.width;
+    if (canvas.height !== bitmapCueState.sheet.height) canvas.height = bitmapCueState.sheet.height;
+    bitmapCueState.imageName = "";
+    paintBitmapCue();
+  }
+}
+
+function paintBitmapCue() {
+  if (!bitmapCueState) return;
+  const video = document.getElementById("screen");
+  const canvas = document.getElementById("cueCanvas");
+  if (canvas.width !== bitmapCueState.sheet.width) sizeCueCanvas();
+  const cue = findSubtitleCue(bitmapCueState.sheet.cues, video.currentTime);
+  const imageName = cue ? cue.image : "";
+  if (bitmapCueState.imageName === imageName) return;
+  bitmapCueState.imageName = imageName;
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  canvas.style.display = "none";
+  if (!cue) return;
+
+  const request = bitmapCueState.request;
+  const image = new Image();
+  image.onload = () => {
+    if (!bitmapCueState || bitmapCueState.request !== request || bitmapCueState.imageName !== cue.image) return;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    canvas.style.display = "block";
+  };
+  image.src = `/gallery/streams/${mostRecentID}/cues/${bitmapCueState.streamIndex}/${encodeURIComponent(cue.image)}`;
+}
+
+function runBitmapCueFrame() {
+  bitmapCueFrame = 0;
+  paintBitmapCue();
+  const video = document.getElementById("screen");
+  if (bitmapCueState && !video.paused && !video.ended) {
+    bitmapCueFrame = requestAnimationFrame(runBitmapCueFrame);
+  }
+}
+
+function startBitmapCueFrames() {
+  if (bitmapCueState && !bitmapCueFrame) bitmapCueFrame = requestAnimationFrame(runBitmapCueFrame);
+}
+
+function selectSubtitle(id, bitmap = false) {
   const track = document.getElementById("subs");
 
   if (id === "off" || id === "") {
     console.log("Disabling subtitles");
-    track.src = "";
-    track.removeAttribute("src");
-    if (track.track) track.track.mode = "disabled";
+    disableTextSubtitle();
+    clearBitmapSubtitle();
+  } else if (bitmap) {
+    disableTextSubtitle();
+    clearBitmapSubtitle();
+    const request = bitmapCueRequest;
+    fetch(`/gallery/streams/${mostRecentID}/cues/${id}`)
+      .then((response) => {
+        if (!response.ok) throw new Error(`cue sheet status ${response.status}`);
+        return response.json();
+      })
+      .then((sheet) => {
+        if (request !== bitmapCueRequest) return;
+        bitmapCueState = { sheet, streamIndex: id, imageName: "", request };
+        sizeCueCanvas();
+        paintBitmapCue();
+        startBitmapCueFrames();
+      })
+      .catch((err) => console.error("bitmap subtitle error", err));
   } else {
+    clearBitmapSubtitle();
     console.log(
       `Attempting to set subs to: /gallery/streams/${mostRecentID}/stream/${id}`,
     );
@@ -520,6 +630,14 @@ function selectSubtitle(id) {
     if (track.track) track.track.mode = "showing";
   }
 }
+
+const cueVideo = document.getElementById("screen");
+cueVideo.addEventListener("play", startBitmapCueFrames);
+cueVideo.addEventListener("pause", paintBitmapCue);
+cueVideo.addEventListener("seeked", paintBitmapCue);
+cueVideo.addEventListener("loadedmetadata", sizeCueCanvas);
+window.addEventListener("resize", sizeCueCanvas);
+document.addEventListener("fullscreenchange", sizeCueCanvas);
 
 // Integrate events.js
 (function() {

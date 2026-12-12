@@ -155,6 +155,7 @@ func (m *Manager) Find(item model.Item) (model.MediaInfo, error) {
 	if err := json.Unmarshal(out, &info); err != nil {
 		return model.MediaInfo{}, fmt.Errorf("failed to unmarshal media info: %w", err)
 	}
+	markBitmapSubtitles(info.Streams)
 
 	// Discover external sidecar subtitles and merge them in.
 	extStreams := m.findExternal(item)
@@ -165,6 +166,21 @@ func (m *Manager) Find(item model.Item) (model.MediaInfo, error) {
 	m.mediaMu.Unlock()
 
 	return info, nil
+}
+
+// bitmapSubtitleCodecs lists subtitle codecs that ffmpeg can only convert to
+// other bitmap formats. The browser renders these through cue images.
+var bitmapSubtitleCodecs = map[string]bool{
+	"hdmv_pgs_subtitle": true,
+	"dvd_subtitle":      true,
+	"dvb_subtitle":      true,
+	"xsub":              true,
+}
+
+func markBitmapSubtitles(streams []model.Stream) {
+	for i := range streams {
+		streams[i].Bitmap = bitmapSubtitleCodecs[streams[i].CodecName]
+	}
 }
 
 // stripExternal returns a copy of info with all external (sidecar) streams removed.
@@ -322,20 +338,24 @@ func (m *Manager) ExtractSubtitles(item model.Item, streamIndex string) (string,
 	filename := fmt.Sprintf("%s_%s.vtt", item.ID, streamIndex)
 	destPath := filepath.Join(m.storePath, filename)
 
-	// Check if already exists
-	if _, err := os.Stat(destPath); err == nil {
-		// File exists, assume it is complete; no size check.
+	if hasCues(destPath) {
 		return destPath, nil
 	}
+	// An empty file is the residue of a failed extraction; extract again.
+	os.Remove(destPath)
 
 	// Lock purely to prevent thundering herd on the exact same file
 	m.extractionMu.Lock()
 	defer m.extractionMu.Unlock()
 
 	// Double check after lock
-	if _, err := os.Stat(destPath); err == nil {
+	if hasCues(destPath) {
 		return destPath, nil
 	}
+	// ffmpeg opens its output before it fails, so it must never write the
+	// destination directly: extract to a sibling and publish by rename.
+	tmpPath := destPath + ".part"
+	defer os.Remove(tmpPath)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -360,7 +380,7 @@ func (m *Manager) ExtractSubtitles(item model.Item, streamIndex string) (string,
 			"-y",
 			"-i", extPath,
 			"-f", "webvtt",
-			destPath,
+			tmpPath,
 		}
 	} else {
 		// Embedded subtitle: use ffmpeg map
@@ -370,7 +390,7 @@ func (m *Manager) ExtractSubtitles(item model.Item, streamIndex string) (string,
 			"-i", item.Path,
 			"-map", mapArg,
 			"-f", "webvtt",
-			destPath,
+			tmpPath,
 		}
 	}
 
@@ -383,10 +403,27 @@ func (m *Manager) ExtractSubtitles(item model.Item, streamIndex string) (string,
 		return "", fmt.Errorf("ffmpeg extraction failed: %w", err)
 	}
 
+	if !hasCues(tmpPath) {
+		return "", fmt.Errorf("ffmpeg produced no cues for %s stream %s", item.Name, streamIndex)
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return "", fmt.Errorf("failed to publish extracted subtitle: %w", err)
+	}
+
 	if m.debug {
 		ancli.Okf("Extracted subtitle %s for %s in %v", streamIndex, item.Name, time.Since(start))
 	}
 	return destPath, nil
+}
+
+// hasCues reports whether path holds a non-empty subtitle file. Zero bytes means
+// the extraction failed after creating the file.
+func hasCues(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return info.Size() > 0
 }
 
 // findExternalPath returns the absolute path to an external subtitle file

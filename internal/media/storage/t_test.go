@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/baalimago/kinoview/internal/agents"
@@ -75,6 +76,25 @@ func (m *mockResponseWriter) WriteHeader(statusCode int) {
 type mockSubtitleManager struct {
 	shouldFail   bool
 	shouldReturn model.MediaInfo
+	cueSheet     model.CueSheet
+	cueImagePath string
+}
+
+func (m *mockSubtitleManager) CueSheet(item model.Item, streamIndex int) (model.CueSheet, error) {
+	if m.shouldFail {
+		return model.CueSheet{}, errors.New("whopsidops")
+	}
+	return m.cueSheet, nil
+}
+
+func (m *mockSubtitleManager) CueImagePath(item model.Item, streamIndex int, name string) (string, error) {
+	if name == "../secret.png" || name == "" {
+		return "", errors.New("invalid image")
+	}
+	if m.cueImagePath == "" {
+		return "", os.ErrNotExist
+	}
+	return m.cueImagePath, nil
 }
 
 func (m *mockSubtitleManager) ExtractSubtitles(item model.Item, streamIndex string) (string, error) {

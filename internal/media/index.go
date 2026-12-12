@@ -747,6 +747,13 @@ func (i *Indexer) Handler() http.Handler {
 	mux.HandleFunc("/video/{id}", i.store.VideoHandlerFunc())
 	mux.HandleFunc("/streams/{vid}", i.store.StreamListHandlerFunc())
 	mux.HandleFunc("/streams/{vid}/stream/{stream_idx}", i.store.StreamHandlerFunc())
+	if cueStore, ok := i.store.(interface {
+		CueSheetHandlerFunc() http.HandlerFunc
+		CueImageHandlerFunc() http.HandlerFunc
+	}); ok {
+		mux.HandleFunc("GET /streams/{vid}/cues/{stream_idx}", cueStore.CueSheetHandlerFunc())
+		mux.HandleFunc("GET /streams/{vid}/cues/{stream_idx}/{image}", cueStore.CueImageHandlerFunc())
+	}
 	mux.HandleFunc("/image/{id}", i.store.ImageHandlerFunc())
 	mux.HandleFunc("/recommend", i.recomendHandler())
 	mux.HandleFunc("/suggestions", i.suggestionsHandler())

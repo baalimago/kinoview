@@ -7,6 +7,7 @@ type MediaInfo struct {
 type Stream struct {
 	Index          int    `json:"index"`
 	CodecName      string `json:"codec_name"`
+	Bitmap         bool   `json:"bitmap,omitempty"`
 	CodecLongName  string `json:"codec_long_name"`
 	Profile        string `json:"profile,omitempty"`
 	CodecType      string `json:"codec_type"`
@@ -42,6 +43,20 @@ type Stream struct {
 	Duration           string      `json:"duration,omitempty"`
 	Disposition        Disposition `json:"disposition"`
 	Tags               Tags        `json:"tags"`
+}
+
+// CueSheet describes bitmap subtitle images in one canonical media-sized
+// coordinate system.
+type CueSheet struct {
+	Width  int           `json:"width"`
+	Height int           `json:"height"`
+	Cues   []SubtitleCue `json:"cues"`
+}
+
+type SubtitleCue struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+	Image string  `json:"image"`
 }
 
 type Disposition struct {
