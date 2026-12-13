@@ -492,24 +492,24 @@ func (i *Indexer) Close() error {
 type generationTrigger interface {
 	Warm(ctx context.Context)
 	Prepare(ctx context.Context, reason string) bool
-	Cooldown() time.Duration
+	CooldownLeft() time.Duration
 }
 
 // runTroupeLoop is the background goroutine that schedules troupe
 // generations. Warm materialises the notebook first; after the concierge's
 // startup delay the loop waits for the audience signal — one buffered proof
 // that somebody opened the app — and only then spends a generation. The
-// facade's gates (single-flight + cooldown) remain the authority, and the
-// loop rests for one cooldown after each attempt, so the ceiling is one
-// generation per cooldown and idle servers generate nothing (decision 13 as
-// revised 2026-11-01: audience-triggered, daily).
+// facade's gates (single-flight + cooldown) remain the authority and name the
+// rest that follows: the full cooldown after a start, the remainder after a
+// refusal, so one proof spends one generation and a visitor who arrives
+// before the cooldown ends is served at its end. Idle servers generate
+// nothing (decision 13 as revised 2026-11-01: audience-triggered, daily;
+// 2026-12-13-rpie-generation-stall).
 func (i *Indexer) runTroupeLoop(ctx context.Context) {
 	i.troupe.Warm(ctx)
 
-	select {
-	case <-ctx.Done():
+	if !i.rest(ctx, i.conciergeStartupDelay) {
 		return
-	case <-time.After(i.conciergeStartupDelay):
 	}
 
 	for {
@@ -518,12 +518,26 @@ func (i *Indexer) runTroupeLoop(ctx context.Context) {
 			return
 		case <-i.audience:
 		}
-		i.troupe.Prepare(ctx, "audience")
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(i.troupe.Cooldown()):
+		// The proof stands until the gates admit it.
+		for {
+			started := i.troupe.Prepare(ctx, "audience")
+			if !i.rest(ctx, i.troupe.CooldownLeft()) {
+				return
+			}
+			if started {
+				break
+			}
 		}
+	}
+}
+
+// rest waits d or until the server stops, reporting which came first.
+func (i *Indexer) rest(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
 

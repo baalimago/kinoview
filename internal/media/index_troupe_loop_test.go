@@ -16,6 +16,10 @@ type fakeTrigger struct {
 	starts   []time.Time
 	reasons  []string
 	cooldown time.Duration
+	refuse   int
+	wait     time.Duration
+	refused  bool
+	started  int
 }
 
 func (f *fakeTrigger) Warm(context.Context) {
@@ -29,15 +33,36 @@ func (f *fakeTrigger) Prepare(_ context.Context, reason string) bool {
 	defer f.mu.Unlock()
 	f.reasons = append(f.reasons, reason)
 	f.starts = append(f.starts, time.Now())
+	f.refused = f.refuse > 0
+	if f.refused {
+		f.refuse--
+		return false
+	}
+	f.started++
 	return true
 }
 
-func (f *fakeTrigger) Cooldown() time.Duration { return f.cooldown }
+// CooldownLeft mirrors the facade: the remainder while a trigger is refused,
+// the full cooldown once one runs.
+func (f *fakeTrigger) CooldownLeft() time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refused {
+		return f.wait
+	}
+	return f.cooldown
+}
 
 func (f *fakeTrigger) snapshot() (int, []string, []time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.warmed, append([]string(nil), f.reasons...), append([]time.Time(nil), f.starts...)
+}
+
+func (f *fakeTrigger) generated() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.started
 }
 
 // troupeLoopIndexer builds the smallest indexer the loop touches.
@@ -143,6 +168,34 @@ func TestRunTroupeLoop_StopsWithContext(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("runTroupeLoop did not return after cancellation")
+	}
+}
+
+// TestRunTroupeLoop_RefusedTriggerWaitsOnlyTheRemainder pins the cooldown
+// boundary: a visitor who arrives while the cooldown still runs is served when
+// it ends, never one whole cooldown after the refusal. The 2026-12-13 stall on
+// the server: a visit at 10:49, 18 h after the 2026-12-12 16:26 generation, was
+// refused with 5.6 h of cooldown left, the loop then rested 24 h, and the
+// cooldown's own expiry at 16:26 passed with visits at 16:10-16:42 and no
+// generation.
+func TestRunTroupeLoop_RefusedTriggerWaitsOnlyTheRemainder(t *testing.T) {
+	const remaining = 20 * time.Millisecond
+	trigger := &fakeTrigger{cooldown: time.Hour, refuse: 1, wait: remaining}
+	idx := troupeLoopIndexer(trigger, time.Millisecond)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go idx.runTroupeLoop(ctx)
+
+	idx.noteAudience()
+	waitFor(t, func() bool { return trigger.generated() == 1 })
+
+	_, _, starts := trigger.snapshot()
+	if len(starts) != 2 {
+		t.Fatalf("triggers = %d, want 2 (one refused, one run)", len(starts))
+	}
+	if gap := starts[1].Sub(starts[0]); gap > time.Second {
+		t.Errorf("wait after the refusal = %v, want about %v", gap, remaining)
 	}
 }
 

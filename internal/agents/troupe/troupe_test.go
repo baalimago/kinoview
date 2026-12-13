@@ -46,6 +46,28 @@ func TestGenerationCooldown_Daily(t *testing.T) {
 	}
 }
 
+// TestTroupe_CooldownLeft_NamesTheRemainder pins what the generation loop
+// rests on: nothing before the first generation, the full cooldown after a
+// start, and the remainder of it while a trigger is refused.
+func TestTroupe_CooldownLeft_NamesTheRemainder(t *testing.T) {
+	d, _ := newTestDirector(t, &fakeSwarm{})
+	tr := newTestTroupe(t, d, WithGenerationCooldown(time.Hour))
+	if left := tr.CooldownLeft(); left != 0 {
+		t.Errorf("CooldownLeft before any generation = %v, want 0", left)
+	}
+
+	tr.Prepare(t.Context(), "first")
+	if left := tr.CooldownLeft(); left <= 0 || left > time.Hour {
+		t.Errorf("CooldownLeft after a start = %v, want just under 1h", left)
+	}
+	if tr.Prepare(t.Context(), "inside the cooldown") {
+		t.Fatal("a generation inside the cooldown must be refused")
+	}
+	if left, cooldown := tr.CooldownLeft(), time.Hour; left <= 0 || left > cooldown {
+		t.Errorf("CooldownLeft after a refusal = %v, want just under %v", left, cooldown)
+	}
+}
+
 // TestTroupe_Prepare_SingleFlight pins the facade's first gate: a
 // generation already in flight refuses a concurrent Prepare, so concurrent
 // triggers run at most one generation.

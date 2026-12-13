@@ -211,12 +211,23 @@ func (t *Troupe) generationID(now time.Time) string {
 	return generationIDPrefix + now.UTC().Format("20060102T150405Z")
 }
 
-// Cooldown reports the configured generation cooldown — the minimum wall
-// time between two generations. The server's generation loop ticks on this
-// period, so the cadence lives in one place: the facade owns the gate, and
-// the loop just calls Prepare.
-func (t *Troupe) Cooldown() time.Duration {
-	return t.cooldown
+// CooldownLeft reports the wall time left before the gates admit the next
+// generation: the full cooldown once one has started (the clock runs from the
+// start, matching the durable record), the remainder while it still runs, and
+// zero when no generation has ever run. The server's generation loop rests
+// exactly this long, so a trigger refused inside the cooldown costs the
+// remainder rather than a new cooldown (2026-12-13-rpie-generation-stall).
+func (t *Troupe) CooldownLeft() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lastGen.IsZero() {
+		return 0
+	}
+	left := t.cooldown - time.Since(t.lastGen)
+	if left < 0 {
+		return 0
+	}
+	return left
 }
 
 // Warm materialises the notebook without authoring content: the shared
