@@ -9,6 +9,7 @@ import (
 
 	"github.com/baalimago/clai/pkg/agent"
 	"github.com/baalimago/clai/pkg/text/models"
+	"github.com/baalimago/kinoview/internal/agents/filetools"
 	"github.com/baalimago/kinoview/internal/agents/slivingdoc"
 )
 
@@ -293,7 +294,14 @@ func (d *Director) Run(ctx context.Context) (Outcome, error) {
 // note, which is refused at spawn); spawn_role is bound to the swarm; and
 // submit_play is the director-only recording wrapper over the submitter.
 func (d *Director) toolSet() (globs []string, tools []models.LLMTool) {
+	fileBudget := filetools.NewBudget(filetools.DefaultRunBytes)
 	for _, e := range toolRegistry {
+		if e.file {
+			if tool, ok := filetools.New(e.name, fileBudget); ok {
+				tools = append(tools, tool)
+			}
+			continue
+		}
 		if len(e.globs) > 0 {
 			if e.notebook && !d.notebookEnabled() {
 				continue
@@ -370,6 +378,9 @@ func (d *Director) runAgent(ctx context.Context, p directorParams) (string, erro
 	}
 	if d.logger != nil {
 		opts = append(opts, agent.WithLogger(d.logger))
+	}
+	if limit := d.budget.Stoploss(); limit > 0 {
+		opts = append(opts, agent.WithStoploss(agent.Stoploss{MaxTokens: limit}))
 	}
 	a := agent.New(opts...)
 	if err := a.Setup(ctx); err != nil {

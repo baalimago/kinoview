@@ -8,6 +8,7 @@ import (
 
 	"github.com/baalimago/clai/pkg/agent"
 	"github.com/baalimago/clai/pkg/text/models"
+	"github.com/baalimago/kinoview/internal/agents/filetools"
 	"github.com/baalimago/kinoview/internal/agents/slivingdoc"
 )
 
@@ -174,10 +175,17 @@ func (s *Spawner) Spawn(ctx context.Context, roleID, task string) (string, error
 func (s *Spawner) toolSet(role Role) (globs []string, tools []models.LLMTool, err error) {
 	globs = make([]string, 0, len(role.Tools))
 	tools = make([]models.LLMTool, 0, len(role.Tools))
+	fileBudget := filetools.NewBudget(filetools.DefaultRunBytes)
 	for _, name := range role.Tools {
 		e, ok := lookupTool(name)
 		if !ok {
 			return nil, nil, fmt.Errorf("troupe: role %s selects %q which is not in the closed tool registry", role.ID, name)
+		}
+		if e.file {
+			if tool, ok := filetools.New(e.name, fileBudget); ok {
+				tools = append(tools, tool)
+			}
+			continue
 		}
 		if len(e.globs) > 0 {
 			if e.notebook && !s.notebookEnabled() {
@@ -215,6 +223,9 @@ func (s *Spawner) newAgent(role Role, task string, globs []string, tools []model
 	}
 	if s.logger != nil {
 		opts = append(opts, agent.WithLogger(s.logger))
+	}
+	if limit := s.budget.Stoploss(); limit > 0 {
+		opts = append(opts, agent.WithStoploss(agent.Stoploss{MaxTokens: limit}))
 	}
 	return agent.New(opts...)
 }

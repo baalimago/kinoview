@@ -72,6 +72,14 @@ func NewBudget(opts ...BudgetOption) *Budget {
 	return b
 }
 
+// Stoploss reports the configured token stoploss for agent runs to mirror:
+// <= 0 means disabled.
+func (b *Budget) Stoploss() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stoploss
+}
+
 // The three refusal errors. Admit returns them unwrapped so callers can
 // classify the guard that refused; the spawner wraps them with the role id
 // before they reach the spawning agent.

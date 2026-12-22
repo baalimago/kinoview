@@ -140,16 +140,7 @@ func TestServer_Timeout(t *testing.T) {
 }
 
 func TestToolGlobs(t *testing.T) {
-	want := []string{
-		"mcp_slivingdoc*",
-		"cat",
-		"rows_between",
-		"ls",
-		"rg",
-		"write_file",
-		"apply_patch",
-		"mkdir",
-	}
+	want := []string{"mcp_slivingdoc*"}
 	got := ToolGlobs()
 	if !slices.Equal(got, want) {
 		t.Errorf("ToolGlobs = %v, want %v", got, want)

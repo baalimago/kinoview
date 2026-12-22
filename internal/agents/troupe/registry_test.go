@@ -7,6 +7,7 @@ import (
 
 	"github.com/baalimago/clai/pkg/text/models"
 	clai_tools "github.com/baalimago/clai/pkg/tools"
+	"github.com/baalimago/kinoview/internal/agents/filetools"
 )
 
 // TestRegistry_ClosedSet pins the closed registry: exactly the canonical
@@ -31,9 +32,20 @@ func TestRegistry_ClosedSet(t *testing.T) {
 			t.Errorf("registry name %q appears more than once", e.name)
 		}
 		seen[e.name] = true
-		// exactly one materialisation: globs or a dynamic constructor.
-		if (len(e.globs) == 0) == (e.build == nil) {
-			t.Errorf("registry entry %q must set exactly one of globs/build", e.name)
+		// exactly one materialisation: globs, bounded file wrapper or a
+		// dynamic constructor.
+		kinds := 0
+		if len(e.globs) > 0 {
+			kinds++
+		}
+		if e.file {
+			kinds++
+		}
+		if e.build != nil {
+			kinds++
+		}
+		if kinds != 1 {
+			t.Errorf("registry entry %q must set exactly one of globs/file/build, got %d", e.name, kinds)
 		}
 	}
 	for _, name := range want {
@@ -43,20 +55,35 @@ func TestRegistry_ClosedSet(t *testing.T) {
 	}
 }
 
-// TestRegistry_FileToolsResolve pins every filesystem tool name to the clai
-// tool it materialises: the glob matches the tool's own specification name,
-// so the mapping is the single source of truth and an agent selecting the
-// name gets that tool.
+// TestRegistry_FileToolsResolve pins every filesystem tool name to the tool
+// it materialises: read tools are bounded wrappers whose specification name
+// matches the registry name, write tools are exact clai globs.
 func TestRegistry_FileToolsResolve(t *testing.T) {
+	for _, name := range []string{"cat", "rows_between", "ls", "rg"} {
+		e, ok := lookupTool(name)
+		if !ok {
+			t.Fatalf("lookupTool(%q) not found", name)
+		}
+		if !e.file || len(e.globs) != 0 || e.build != nil {
+			t.Errorf("registry entry %q = %+v, want a bounded file tool", name, e)
+		}
+		tool, ok := filetools.New(name, filetools.NewBudget(filetools.DefaultRunBytes))
+		if !ok {
+			t.Fatalf("filetools.New(%q) not found", name)
+		}
+		if got := tool.Specification().Name; got != name {
+			t.Errorf("bounded tool for %q is named %q", name, got)
+		}
+		if e.notebook || e.browser {
+			t.Errorf("registry entry %q must not be gated", name)
+		}
+	}
+
 	tools := map[string]models.LLMTool{
-		"cat":          clai_tools.Cat,
-		"rows_between": clai_tools.RowsBetween,
-		"ls":           clai_tools.LS,
-		"rg":           clai_tools.RipGrep,
-		"write_file":   clai_tools.WriteFile,
-		"apply_patch":  clai_tools.ApplyPatch,
-		"mkdir":        clai_tools.Mkdir,
-		"view_image":   clai_tools.ViewImage,
+		"write_file":  clai_tools.WriteFile,
+		"apply_patch": clai_tools.ApplyPatch,
+		"mkdir":       clai_tools.Mkdir,
+		"view_image":  clai_tools.ViewImage,
 	}
 	for name, tool := range tools {
 		e, ok := lookupTool(name)

@@ -7,7 +7,8 @@
 // path-style addressing. Agents address the notebook through the
 // mcp_slivingdoc_notes_pull and mcp_slivingdoc_notes_commit tools (the
 // mcp_slivingdoc* glob) and read and edit the materialised files with the
-// clai file tools.
+// file tools each agent registers itself (bounded read tools in the troupe
+// and concierge).
 package slivingdoc
 
 import (
@@ -133,24 +134,13 @@ func Server(cfg Config) models.McpServer {
 	}
 }
 
-// ToolGlobs returns the shared tool globs: the slivingdoc callsign plus the
-// file tools agents use to read and write notes.
-//
-// The wildcard mcp_slivingdoc* matches both mcp_slivingdoc_notes_pull and
-// mcp_slivingdoc_notes_commit. The file tools are clai built-in names, so
-// enumeration is enforcement: a tool clai adds to its registry later matches
-// no exact glob and stays unreachable.
+// ToolGlobs returns the shared notebook tool glob: only the slivingdoc
+// callsign. File tools are not globs here because every agent registers
+// bounded wrappers as explicit tools; a glob would shadow them with clai's
+// unbounded built-ins. The wildcard matches both
+// mcp_slivingdoc_notes_pull and mcp_slivingdoc_notes_commit.
 func ToolGlobs() []string {
-	return []string{
-		"mcp_slivingdoc*",
-		"cat",
-		"rows_between",
-		"ls",
-		"rg",
-		"write_file",
-		"apply_patch",
-		"mkdir",
-	}
+	return []string{"mcp_slivingdoc*"}
 }
 
 // NotesPartial is the shared notebook contract every agent prompt carries:

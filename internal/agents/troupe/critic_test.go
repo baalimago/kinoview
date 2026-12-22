@@ -145,6 +145,21 @@ func TestNewCritic_Errors(t *testing.T) {
 	}
 }
 
+func TestCritic_StoplossOption(t *testing.T) {
+	c, err := NewCritic(
+		WithCriticismWriter(newTestWriter(t)),
+		WithCriticModel("m"),
+		WithCriticConfigDir(t.TempDir()),
+		WithCriticStoploss(4242),
+	)
+	if err != nil {
+		t.Fatalf("NewCritic: %v", err)
+	}
+	if c.stoploss != 4242 {
+		t.Errorf("stoploss = %d, want 4242", c.stoploss)
+	}
+}
+
 // TestCritic_ToolSet pins the critic's instrument set: the read-only file
 // tools and the perception tools from the closed registry and nothing else —
 // no write_file, no apply_patch, no mkdir, no notebook tools, no spawn_role,
@@ -155,12 +170,12 @@ func TestCritic_ToolSet(t *testing.T) {
 	c, _ := newTestCritic(t)
 
 	globs, tools := c.toolSet(Outcome{Submitted: true, PlayID: "story_20260820T161500Z"})
-	for _, want := range []string{"cat", "rows_between", "ls", "rg", "view_image"} {
+	for _, want := range []string{"view_image"} {
 		if !slices.Contains(globs, want) {
 			t.Errorf("globs missing the read tool %q: %v", want, globs)
 		}
 	}
-	for _, absent := range []string{"write_file", "apply_patch", "mkdir", "mcp_playwright_browser_navigate", "mcp_slivingdoc_notes_pull", "mcp_slivingdoc_notes_commit"} {
+	for _, absent := range []string{"cat", "rows_between", "ls", "rg", "write_file", "apply_patch", "mkdir", "mcp_playwright_browser_navigate", "mcp_slivingdoc_notes_pull", "mcp_slivingdoc_notes_commit"} {
 		if slices.Contains(globs, absent) {
 			t.Errorf("globs carry the write/notebook tool %q: %v", absent, globs)
 		}
@@ -169,8 +184,15 @@ func TestCritic_ToolSet(t *testing.T) {
 	for i, tool := range tools {
 		got[i] = tool.Specification().Name
 	}
-	if !slices.Contains(got, "write_criticism") {
-		t.Errorf("tools = %v, want write_criticism", got)
+	for _, want := range []string{"cat", "rows_between", "ls", "rg", "write_criticism"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("tools = %v, want %q", got, want)
+		}
+	}
+	for _, absent := range []string{"write_file", "apply_patch", "mkdir", "spawn_role", "submit_play"} {
+		if slices.Contains(got, absent) {
+			t.Errorf("tools carry the forbidden tool %q: %v", absent, got)
+		}
 	}
 
 	t.Run("the gate is pinned to the outcome's play", func(t *testing.T) {

@@ -353,6 +353,7 @@ func (c *command) setupTroupe(cfg slivingdoc.Config) (troupeParts, error) {
 		troupe.WithCriticModel(*c.troupeModel),
 		troupe.WithCriticConfigDir(*c.configDir),
 		troupe.WithCriticShowURL(showURL),
+		troupe.WithCriticStoploss(*c.troupeTokenStoploss),
 	)
 	if err != nil {
 		return troupeParts{}, fmt.Errorf("troupe critic: %w", err)

@@ -9,6 +9,7 @@ import (
 	clai_tools "github.com/baalimago/clai/pkg/tools"
 	"github.com/baalimago/go_away_boilerplate/pkg/ancli"
 	"github.com/baalimago/kinoview/internal/agents"
+	"github.com/baalimago/kinoview/internal/agents/filetools"
 	"github.com/baalimago/kinoview/internal/agents/slivingdoc"
 	"github.com/baalimago/kinoview/internal/agents/tools"
 )
@@ -198,7 +199,9 @@ func (c *concierge) notebookWorkspace() string {
 }
 
 // notebookGlobs are the tool globs applied to the agent when the notebook is
-// enabled: the slivingdoc callsign plus the file tools. nil when disabled.
+// enabled: the slivingdoc callsign. File tools are explicit bounded tools so
+// a glob can never shadow them with clai's unbounded built-ins. nil when
+// disabled.
 func (c *concierge) notebookGlobs() []string {
 	if !c.notebookEnabled() {
 		return nil
@@ -237,13 +240,13 @@ func (c *concierge) buildPrompt(hasOpenSubtitles bool) string {
 // 14. website_text
 // 15. date
 // 16. ffprobe
-// 17. cat
-// 18. rows_between
-// With the slivingdoc callsign configured, the file tools (cat, rows_between,
-// ls, rg, write_file, apply_patch, mkdir) and the notebook tools
-// (mcp_slivingdoc_notes_pull, mcp_slivingdoc_notes_commit) arrive through the
-// shared tool globs instead — one source of truth for the file toolset — and
-// the NOTES prompt section teaches the pull → read/write → commit loop.
+// 17. cat (bounded)
+// 18. rows_between (bounded)
+// With the slivingdoc callsign configured, the bounded read tools ls and rg
+// plus write_file, apply_patch and mkdir join the tool set, and the notebook
+// tools (mcp_slivingdoc_notes_pull, mcp_slivingdoc_notes_commit) arrive
+// through the shared tool glob. The NOTES prompt section teaches the
+// pull → read/write → commit loop.
 func New(opts ...ConciergeOption) (agents.Concierge, error) {
 	c := concierge{}
 	for _, o := range opts {
@@ -369,11 +372,20 @@ func New(opts ...ConciergeOption) (agents.Concierge, error) {
 		clai_tools.FFProbe,
 	)
 
-	// The file tools arrive through the shared globs when the notebook is
-	// enabled; without a notebook they stay on the explicit tool list so the
-	// concierge keeps its subtitle-validation workflow (rows_between) intact.
-	if !c.notebookEnabled() {
-		llmTools = append(llmTools, clai_tools.Cat, clai_tools.RowsBetween)
+	// Bounded file tools keep large reads out of the next step's context.
+	fileBudget := filetools.NewBudget(filetools.DefaultRunBytes)
+	for _, name := range []string{"cat", "rows_between"} {
+		if tool, ok := filetools.New(name, fileBudget); ok {
+			llmTools = append(llmTools, tool)
+		}
+	}
+	if c.notebookEnabled() {
+		for _, name := range []string{"ls", "rg"} {
+			if tool, ok := filetools.New(name, fileBudget); ok {
+				llmTools = append(llmTools, tool)
+			}
+		}
+		llmTools = append(llmTools, clai_tools.WriteFile, clai_tools.ApplyPatch, clai_tools.Mkdir)
 	}
 
 	agentOpts := []agent.Option{

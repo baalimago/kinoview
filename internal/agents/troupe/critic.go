@@ -18,6 +18,7 @@ import (
 	"github.com/baalimago/clai/pkg/agent"
 	"github.com/baalimago/clai/pkg/text/models"
 	"github.com/baalimago/go_away_boilerplate/pkg/ancli"
+	"github.com/baalimago/kinoview/internal/agents/filetools"
 )
 
 // criticToolCalls is the critic's per-agent tool-call cap: the same
@@ -289,6 +290,7 @@ type Critic struct {
 	model     string
 	configDir string
 	showURL   string // the rendered show; empty: inspection disabled
+	stoploss  int    // per-run token stoploss; <= 0 disables
 	logger    *slog.Logger
 	writer    *CriticismWriter // the append-only gate
 
@@ -333,6 +335,13 @@ func WithCriticConfigDir(dir string) CriticOption {
 // passes it only when the Playwright MCP server is configured.
 func WithCriticShowURL(url string) CriticOption {
 	return func(c *Critic) { c.showURL = url }
+}
+
+// WithCriticStoploss mirrors the -troupeTokenStoploss value onto the critic's
+// clai agent: the generation budget never gates the critic, so its own run
+// needs the same wrap-up handover when the operator sets a cap.
+func WithCriticStoploss(tokens int) CriticOption {
+	return func(c *Critic) { c.stoploss = tokens }
 }
 
 // WithCriticLogger attaches a slog logger to the critic's agent, so the
@@ -415,8 +424,15 @@ var criticReadTools = []string{"cat", "rows_between", "ls", "rg", "view_image", 
 // name in criticReadTools that drifts out of it shows up as a missing glob
 // here, pinned by a test.
 func (c *Critic) toolSet(outcome Outcome) (globs []string, tools []models.LLMTool) {
+	fileBudget := filetools.NewBudget(filetools.DefaultRunBytes)
 	for _, e := range toolRegistry {
 		if !slices.Contains(criticReadTools, e.name) {
+			continue
+		}
+		if e.file {
+			if tool, ok := filetools.New(e.name, fileBudget); ok {
+				tools = append(tools, tool)
+			}
 			continue
 		}
 		if e.browser && !c.browserEnabled() {
@@ -487,6 +503,9 @@ func (c *Critic) runAgent(ctx context.Context, p criticParams) (string, error) {
 	}
 	if c.logger != nil {
 		opts = append(opts, agent.WithLogger(c.logger))
+	}
+	if c.stoploss > 0 {
+		opts = append(opts, agent.WithStoploss(agent.Stoploss{MaxTokens: c.stoploss}))
 	}
 	a := agent.New(opts...)
 	if err := a.Setup(ctx); err != nil {

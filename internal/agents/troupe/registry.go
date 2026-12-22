@@ -6,14 +6,16 @@ import (
 
 // toolEntry is one closed registry entry: the canonical name a role note
 // selects and how the stage materialises it on a spawned agent. A glob entry
-// names clai built-ins or MCP tools by their exact names; a build entry
-// constructs the dynamic tool (spawn_role) over the swarm seam. Exactly one
-// of globs or build is set.
+// names clai built-ins or MCP tools by their exact names; a file entry is a
+// bounded wrapper over a clai file tool, built per agent run over a shared
+// output budget; a build entry constructs the dynamic tool (spawn_role) over
+// the swarm seam. Exactly one of globs, file or build is set.
 type toolEntry struct {
 	name     string
 	globs    []string
 	notebook bool // the tool lives behind the slivingdoc MCP server
 	browser  bool // the tool lives behind the Playwright MCP server
+	file     bool // bounded local file tool over a per-run output budget
 	build    func(Swarm) models.LLMTool
 }
 
@@ -26,10 +28,10 @@ type toolEntry struct {
 // look at the show, not to click it or to run code in it.
 var toolRegistry = []toolEntry{
 	// filesystem read/write
-	{name: "cat", globs: []string{"cat"}},
-	{name: "rows_between", globs: []string{"rows_between"}},
-	{name: "ls", globs: []string{"ls"}},
-	{name: "rg", globs: []string{"rg"}},
+	{name: "cat", file: true},
+	{name: "rows_between", file: true},
+	{name: "ls", file: true},
+	{name: "rg", file: true},
 	{name: "write_file", globs: []string{"write_file"}},
 	{name: "apply_patch", globs: []string{"apply_patch"}},
 	{name: "mkdir", globs: []string{"mkdir"}},

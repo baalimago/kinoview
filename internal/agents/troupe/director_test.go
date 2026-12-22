@@ -68,19 +68,20 @@ func TestNewDirector_Errors(t *testing.T) {
 }
 
 // TestDirector_ToolSet pins the director's instrument set: the closed
-// registry plus submit_play — file tools as exact clai globs, notebook tools
-// only when the notebook is on, spawn_role bound to the swarm, and
-// submit_play on top (never selectable by a role note).
+// registry plus submit_play — read file tools as bounded tools, write tools
+// as exact clai globs, notebook tools only when the notebook is on,
+// spawn_role bound to the swarm, and submit_play on top (never selectable by
+// a role note).
 func TestDirector_ToolSet(t *testing.T) {
 	d, _ := newTestDirector(t, &fakeSwarm{})
 
 	globs, tools := d.toolSet()
-	for _, want := range []string{"cat", "rows_between", "ls", "rg", "write_file", "apply_patch", "mkdir", "view_image"} {
+	for _, want := range []string{"write_file", "apply_patch", "mkdir", "view_image"} {
 		if !slices.Contains(globs, want) {
 			t.Errorf("globs missing the file tool %q: %v", want, globs)
 		}
 	}
-	for _, absent := range []string{"mcp_slivingdoc_notes_pull", "mcp_slivingdoc_notes_commit", "mcp_playwright_browser_navigate"} {
+	for _, absent := range []string{"cat", "rows_between", "ls", "rg", "mcp_slivingdoc_notes_pull", "mcp_slivingdoc_notes_commit", "mcp_playwright_browser_navigate"} {
 		if slices.Contains(globs, absent) {
 			t.Errorf("globs carry %q while its server is disabled: %v", absent, globs)
 		}
@@ -89,8 +90,10 @@ func TestDirector_ToolSet(t *testing.T) {
 	for i, tool := range tools {
 		got[i] = tool.Specification().Name
 	}
-	if !slices.Contains(got, "spawn_role") || !slices.Contains(got, "submit_play") {
-		t.Errorf("tools = %v, want spawn_role and submit_play", got)
+	for _, want := range []string{"cat", "rows_between", "ls", "rg", "spawn_role", "submit_play"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("tools = %v, want %q", got, want)
+		}
 	}
 
 	t.Run("notebook adds the mcp globs", func(t *testing.T) {

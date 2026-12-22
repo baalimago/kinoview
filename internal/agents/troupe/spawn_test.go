@@ -74,8 +74,9 @@ func TestNewSpawner_Errors(t *testing.T) {
 }
 
 // TestSpawner_ToolSet pins the core contract: a spawned role gets exactly
-// its selected tools — the file and notebook tools as exact clai globs, the
-// recursive spawn_role as a dynamic tool — and nothing else.
+// its selected tools — bounded read file tools as dynamic tools, write and
+// notebook tools as exact clai globs, the recursive spawn_role as a dynamic
+// tool — and nothing else.
 func TestSpawner_ToolSet(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -87,9 +88,9 @@ func TestSpawner_ToolSet(t *testing.T) {
 		wantErr  string
 	}{
 		{
-			name:     "file tools only",
-			tools:    []string{"cat", "rg"},
-			wantGlob: []string{"cat", "rg"},
+			name:    "file tools only",
+			tools:   []string{"cat", "rg"},
+			wantDyn: []string{"cat", "rg"},
 		},
 		{
 			name:    "recursive only",
@@ -99,8 +100,8 @@ func TestSpawner_ToolSet(t *testing.T) {
 		{
 			name:     "mixed",
 			tools:    []string{"cat", "spawn_role", "write_file"},
-			wantGlob: []string{"cat", "write_file"},
-			wantDyn:  []string{"spawn_role"},
+			wantGlob: []string{"write_file"},
+			wantDyn:  []string{"cat", "spawn_role"},
 		},
 		{
 			name:     "notebook tools with notebook",

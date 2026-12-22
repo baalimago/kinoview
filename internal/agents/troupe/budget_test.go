@@ -9,6 +9,15 @@ import (
 	"github.com/baalimago/clai/pkg/text/models"
 )
 
+func TestBudget_StoplossAccessor(t *testing.T) {
+	if got := NewBudget().Stoploss(); got != 0 {
+		t.Errorf("default Stoploss = %d, want 0", got)
+	}
+	if got := NewBudget(WithStoploss(1234)).Stoploss(); got != 1234 {
+		t.Errorf("Stoploss = %d, want 1234", got)
+	}
+}
+
 // budgetedCall is one model step that ended with a tool call — a budgeted
 // call. It accrues tokens and one call against the generation budget.
 func budgetedCall(tokens int) models.CompletedModelCall {
