@@ -31,6 +31,24 @@ func parseStartSeconds(r *http.Request) float64 {
 }
 
 func streamMkvToMp4(w http.ResponseWriter, r *http.Request, pathToMkv string) {
+	streamMkv(w, r, pathToMkv, []string{
+		"-vcodec", "libx264", "-preset", "veryfast",
+		"-acodec", "aac", "-strict", "-2",
+	})
+}
+
+// streamMkvRemuxToMp4 copies the video stream and transcodes audio to stereo
+// AAC. SmartTV clients use it when the raw MKV audio is a codec the TV cannot
+// decode, such as DTS, without paying for an unnecessary video re-encode.
+func streamMkvRemuxToMp4(w http.ResponseWriter, r *http.Request, pathToMkv string) {
+	streamMkv(w, r, pathToMkv, []string{
+		"-vcodec", "copy",
+		"-acodec", "aac", "-ac", "2", "-strict", "-2",
+		"-sn",
+	})
+}
+
+func streamMkv(w http.ResponseWriter, r *http.Request, pathToMkv string, codecArgs []string) {
 	ancli.Noticef("starting resilient conversion to mp4...")
 
 	// Check if ffmpeg is installed
@@ -73,10 +91,9 @@ func streamMkvToMp4(w http.ResponseWriter, r *http.Request, pathToMkv string) {
 	if startSec > 0 {
 		args = append(args, "-avoid_negative_ts", "make_zero")
 	}
-	args = append(args,
-		"-f", "mp4", "-movflags", "frag_keyframe+empty_moov",
-		"-vcodec", "libx264", "-preset", "veryfast",
-		"-acodec", "aac", "-strict", "-2", "pipe:1")
+	args = append(args, "-f", "mp4", "-movflags", "frag_keyframe+empty_moov")
+	args = append(args, codecArgs...)
+	args = append(args, "pipe:1")
 	cmd := exec.CommandContext(ctx, ffmpegLookPath, args...)
 
 	tmpStderr, _ := os.CreateTemp("", "ffmpeg_stderr_*.log")

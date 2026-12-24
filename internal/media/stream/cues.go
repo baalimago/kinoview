@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/baalimago/kinoview/internal/model"
 )
@@ -28,8 +27,8 @@ func (m *Manager) CueSheet(item model.Item, streamIndex int) (model.CueSheet, er
 		return sheet, nil
 	}
 
-	m.extractionMu.Lock()
-	defer m.extractionMu.Unlock()
+	unlock := m.extractions.Lock(cacheDir)
+	defer unlock()
 	if sheet, ok := loadCueSheet(cacheDir); ok {
 		return sheet, nil
 	}
@@ -201,7 +200,7 @@ func parseClockDuration(value string) (float64, bool) {
 }
 
 func (m *Manager) extractSUP(item model.Item, streamIndex int, output string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), extractionTimeout)
 	defer cancel()
 	args := []string{"-y", "-i", item.Path, "-map", fmt.Sprintf("0:%d", streamIndex), "-c:s", "copy", "-f", "sup", output}
 	if err := m.runner.Run(ctx, "ffmpeg", args...); err != nil {

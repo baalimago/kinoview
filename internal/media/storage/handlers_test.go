@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path"
 	"strings"
 	"testing"
@@ -561,6 +562,70 @@ func Test_store_VideoHandlerFunc(t *testing.T) {
 		}
 		if !strings.Contains(string(rec.buffer), "") {
 			t.Errorf("Expected error response, got: %s", rec.buffer)
+		}
+	})
+
+	t.Run("smartTV with DTS audio gets remuxed mp4", func(t *testing.T) {
+		if _, err := exec.LookPath("ffmpeg"); err != nil {
+			t.Skip("ffmpeg binary not found")
+		}
+		s := newTestStore(t)
+		s.subtitleManager = &mockSubtitleManager{shouldReturn: model.MediaInfo{
+			Streams: []model.Stream{
+				{Index: 0, CodecType: "video", CodecName: "h264"},
+				{Index: 1, CodecType: "audio", CodecName: "dts"},
+			},
+		}}
+		s.cache = map[string]model.Item{
+			"hunt": {
+				ID:       "hunt",
+				Name:     "Hunt.for.the.Wilderpeople.mkv",
+				Path:     "mock/Jellyfish_1080_3s.mkv",
+				MIMEType: "video/webm",
+			},
+		}
+		req := mockHTTPRequest(http.MethodGet, "/video/hunt", nil)
+		req.SetPathValue("id", "hunt")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Web0S; Linux/SmartTV)")
+		rec := newMockResponseWriter()
+		s.VideoHandlerFunc().ServeHTTP(rec, req)
+
+		if got := rec.Header().Get("Content-Type"); got != "video/mp4" {
+			t.Fatalf("Content-Type = %q, want video/mp4", got)
+		}
+		if len(rec.buffer) < 12 || string(rec.buffer[4:8]) != "ftyp" {
+			t.Fatalf("response is not an mp4 stream")
+		}
+	})
+
+	t.Run("smartTV with AAC audio gets raw mkv", func(t *testing.T) {
+		s := newTestStore(t)
+		s.subtitleManager = &mockSubtitleManager{shouldReturn: model.MediaInfo{
+			Streams: []model.Stream{
+				{Index: 0, CodecType: "video", CodecName: "h264"},
+				{Index: 1, CodecType: "audio", CodecName: "aac"},
+			},
+		}}
+		s.cache = map[string]model.Item{
+			"raw": {
+				ID:       "raw",
+				Name:     "plain.mkv",
+				Path:     "mock/Jellyfish_1080_3s.mkv",
+				MIMEType: "video/webm",
+			},
+		}
+		req := mockHTTPRequest(http.MethodGet, "/video/raw", nil)
+		req.SetPathValue("id", "raw")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Web0S; Linux/SmartTV)")
+		req.Header.Set("Range", "bytes=0-3")
+		rec := newMockResponseWriter()
+		s.VideoHandlerFunc().ServeHTTP(rec, req)
+
+		if got := rec.Header().Get("Content-Type"); got != "video/webm" {
+			t.Fatalf("Content-Type = %q, want video/webm", got)
+		}
+		if len(rec.buffer) != 4 {
+			t.Fatalf("raw response body length = %d, want 4", len(rec.buffer))
 		}
 	})
 }

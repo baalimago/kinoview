@@ -60,8 +60,49 @@ type Manager struct {
 	mediaCache map[string]model.MediaInfo
 	mediaMu    sync.RWMutex
 
-	// extractionMu prevents multiple extractions of the same subtitle at once
-	extractionMu sync.Mutex
+	// extractions prevents multiple extractions of the same subtitle at once
+	// without letting one stalled stream block every other extraction.
+	extractions keyedLocker
+}
+
+const extractionTimeout = 15 * time.Minute
+
+// keyedLocker serializes work per key. A stalled extraction on one key does
+// not block callers using another key.
+type keyedLocker struct {
+	mu    sync.Mutex
+	locks map[string]*keyedLock
+}
+
+type keyedLock struct {
+	owner   chan struct{}
+	waiters int
+}
+
+// Lock acquires the lock for key and returns its release function.
+func (k *keyedLocker) Lock(key string) func() {
+	k.mu.Lock()
+	if k.locks == nil {
+		k.locks = make(map[string]*keyedLock)
+	}
+	l, ok := k.locks[key]
+	if !ok {
+		l = &keyedLock{owner: make(chan struct{}, 1)}
+		k.locks[key] = l
+	}
+	l.waiters++
+	k.mu.Unlock()
+
+	l.owner <- struct{}{}
+	return func() {
+		<-l.owner
+		k.mu.Lock()
+		l.waiters--
+		if l.waiters == 0 {
+			delete(k.locks, key)
+		}
+		k.mu.Unlock()
+	}
 }
 
 type Option func(*Manager)
@@ -345,8 +386,8 @@ func (m *Manager) ExtractSubtitles(item model.Item, streamIndex string) (string,
 	os.Remove(destPath)
 
 	// Lock purely to prevent thundering herd on the exact same file
-	m.extractionMu.Lock()
-	defer m.extractionMu.Unlock()
+	unlock := m.extractions.Lock(destPath)
+	defer unlock()
 
 	// Double check after lock
 	if hasCues(destPath) {
@@ -357,7 +398,7 @@ func (m *Manager) ExtractSubtitles(item model.Item, streamIndex string) (string,
 	tmpPath := destPath + ".part"
 	defer os.Remove(tmpPath)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), extractionTimeout)
 	defer cancel()
 
 	// Determine if this is an external subtitle stream (negative index)
@@ -416,14 +457,15 @@ func (m *Manager) ExtractSubtitles(item model.Item, streamIndex string) (string,
 	return destPath, nil
 }
 
-// hasCues reports whether path holds a non-empty subtitle file. Zero bytes means
-// the extraction failed after creating the file.
+// hasCues reports whether path holds a subtitle file with at least one cue.
+// A bare WebVTT header ("WEBVTT\n") is the residue of a failed extraction and
+// must be extracted again (worklog 2026-12-12-subtitle-cache).
 func hasCues(path string) bool {
-	info, err := os.Stat(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
-	return info.Size() > 0
+	return bytes.Contains(data, []byte("-->"))
 }
 
 // findExternalPath returns the absolute path to an external subtitle file

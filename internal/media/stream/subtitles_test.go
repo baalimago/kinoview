@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/baalimago/kinoview/internal/model"
 )
+
+const testVTT = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n"
 
 type mockRunner struct {
 	outputMap map[string][]byte
@@ -146,7 +149,7 @@ func TestExtractSubtitles(t *testing.T) {
 		if name == "ffmpeg" {
 			// Find the output file argument (last one)
 			outPath := args[len(args)-1]
-			return os.WriteFile(outPath, []byte("WEBVTT"), 0o644)
+			return os.WriteFile(outPath, []byte(testVTT), 0o644)
 		}
 		return nil
 	}
@@ -225,18 +228,56 @@ func TestExtractSubtitles_EmptyFfmpegOutputIsNotCached(t *testing.T) {
 	}
 }
 
-// An empty file left behind by an older failed extraction is repaired by
-// extracting again instead of being served as a finished subtitle.
-func TestExtractSubtitles_RepairsEmptyCachedFile(t *testing.T) {
-	storePath := t.TempDir()
-	poisoned := filepath.Join(storePath, "pgs-id_2.vtt")
-	if err := os.WriteFile(poisoned, nil, 0o644); err != nil {
-		t.Fatalf("seed poisoned cache: %v", err)
-	}
+// Unusable files left behind by older failed extractions are repaired by
+// extracting again instead of being served as a finished subtitle. Both a
+// zero-byte file and a bare WebVTT header occurred in production.
+func TestExtractSubtitles_RepairsUnusableCachedFile(t *testing.T) {
+	for _, poison := range [][]byte{nil, []byte("WEBVTT\n")} {
+		t.Run("poison="+string(poison), func(t *testing.T) {
+			storePath := t.TempDir()
+			poisoned := filepath.Join(storePath, "pgs-id_2.vtt")
+			if err := os.WriteFile(poisoned, poison, 0o644); err != nil {
+				t.Fatalf("seed poisoned cache: %v", err)
+			}
 
+			mr := &mockRunner{
+				runErrMap: map[string]error{},
+				runCallback: func(name string, args ...string) error {
+					return os.WriteFile(args[len(args)-1], []byte(testVTT), 0o644)
+				},
+			}
+			m, err := NewManager(withRunner(mr), WithStoragePath(storePath))
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+
+			got, err := m.ExtractSubtitles(model.Item{ID: "pgs-id", Path: "episode.mkv"}, "2")
+			if err != nil {
+				t.Fatalf("ExtractSubtitles: %v", err)
+			}
+			if got != poisoned {
+				t.Fatalf("path = %q, want %q", got, poisoned)
+			}
+			content, err := os.ReadFile(got)
+			if err != nil {
+				t.Fatalf("read repaired file: %v", err)
+			}
+			if string(content) != testVTT {
+				t.Fatalf("content = %q, want the extracted cues", content)
+			}
+		})
+	}
+}
+
+// ffmpeg exiting cleanly with only a WebVTT header must not be cached as a
+// finished subtitle (the prod Klaus symptom).
+func TestExtractSubtitles_HeaderOnlyOutputIsNotCached(t *testing.T) {
+	storePath := t.TempDir()
+	runs := 0
 	mr := &mockRunner{
 		runErrMap: map[string]error{},
 		runCallback: func(name string, args ...string) error {
+			runs++
 			return os.WriteFile(args[len(args)-1], []byte("WEBVTT\n"), 0o644)
 		},
 	}
@@ -245,19 +286,75 @@ func TestExtractSubtitles_RepairsEmptyCachedFile(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 
-	got, err := m.ExtractSubtitles(model.Item{ID: "pgs-id", Path: "episode.mkv"}, "2")
+	item := model.Item{ID: "klaus", Path: "klaus.mkv", Name: "klaus.mkv"}
+	if _, err := m.ExtractSubtitles(item, "2"); err == nil {
+		t.Fatal("expected an error for header-only output, got nil")
+	}
+	if _, err := os.Stat(filepath.Join(storePath, "klaus_2.vtt")); !os.IsNotExist(err) {
+		t.Fatalf("header-only extraction must not be stored, stat err = %v", err)
+	}
+	if _, err := m.ExtractSubtitles(item, "2"); err == nil {
+		t.Fatal("expected the retry to report the same failure, got nil")
+	}
+	if runs != 2 {
+		t.Fatalf("ffmpeg runs = %d, want 2", runs)
+	}
+}
+
+// One stream stalled in ffmpeg must not block extraction of unrelated
+// subtitles (a stuck D-state ffmpeg held the old global mutex for hours).
+func TestExtractSubtitles_StalledStreamDoesNotBlockOthers(t *testing.T) {
+	storePath := t.TempDir()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	mr := &mockRunner{
+		runErrMap: map[string]error{},
+		runCallback: func(name string, args ...string) error {
+			outPath := args[len(args)-1]
+			if strings.Contains(outPath, "stalled-id") {
+				close(started)
+				<-release
+			}
+			return os.WriteFile(outPath, []byte(testVTT), 0o644)
+		},
+	}
+	m, err := NewManager(withRunner(mr), WithStoragePath(storePath))
 	if err != nil {
-		t.Fatalf("ExtractSubtitles: %v", err)
+		t.Fatalf("NewManager: %v", err)
 	}
-	if got != poisoned {
-		t.Fatalf("path = %q, want %q", got, poisoned)
+
+	stalled := model.Item{ID: "stalled-id", Path: "stalled.mkv"}
+	other := model.Item{ID: "other-id", Path: "other.mkv"}
+	stalledDone := make(chan error, 1)
+	go func() {
+		_, err := m.ExtractSubtitles(stalled, "3")
+		stalledDone <- err
+	}()
+	<-started
+
+	otherDone := make(chan error, 1)
+	go func() {
+		_, err := m.ExtractSubtitles(other, "2")
+		otherDone <- err
+	}()
+
+	var otherErr error
+	timedOut := false
+	select {
+	case otherErr = <-otherDone:
+	case <-time.After(time.Second):
+		timedOut = true
 	}
-	content, err := os.ReadFile(got)
-	if err != nil {
-		t.Fatalf("read repaired file: %v", err)
+
+	close(release)
+	if err := <-stalledDone; err != nil {
+		t.Fatalf("stalled extraction: %v", err)
 	}
-	if string(content) != "WEBVTT\n" {
-		t.Fatalf("content = %q, want the extracted cues", content)
+	if timedOut {
+		t.Fatal("extraction of an unrelated subtitle blocked behind a stalled one")
+	}
+	if otherErr != nil {
+		t.Fatalf("other extraction: %v", otherErr)
 	}
 }
 
@@ -525,7 +622,7 @@ func TestExtractSubtitles_External(t *testing.T) {
 	mr.runCallback = func(name string, args ...string) error {
 		if name == "ffmpeg" {
 			outPath := args[len(args)-1]
-			return os.WriteFile(outPath, []byte("WEBVTT"), 0o644)
+			return os.WriteFile(outPath, []byte(testVTT), 0o644)
 		}
 		return nil
 	}
@@ -569,7 +666,7 @@ func TestExtractSubtitles_External_CacheMiss(t *testing.T) {
 	mr.runCallback = func(name string, args ...string) error {
 		if name == "ffmpeg" {
 			outPath := args[len(args)-1]
-			return os.WriteFile(outPath, []byte("WEBVTT"), 0o644)
+			return os.WriteFile(outPath, []byte(testVTT), 0o644)
 		}
 		return nil
 	}

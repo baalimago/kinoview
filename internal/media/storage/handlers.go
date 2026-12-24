@@ -217,11 +217,39 @@ func (s *store) VideoHandlerFunc() http.HandlerFunc {
 				streamMkvToMp4(w, r, pathToMedia)
 				return
 			}
+			if s.smartTVNeedsRemux(item) {
+				streamMkvRemuxToMp4(w, r, pathToMedia)
+				return
+			}
 		}
 
 		modTime := info.ModTime()
 		http.ServeContent(w, r, item.Name, modTime, file)
 	}
+}
+
+// smartTVNeedsRemux reports whether the item has an audio stream a SmartTV
+// browser cannot decode, such as DTS. The raw MKV then plays without sound.
+func (s *store) smartTVNeedsRemux(item model.Item) bool {
+	if s.subtitleManager == nil {
+		return false
+	}
+	info, err := s.subtitleManager.Find(item)
+	if err != nil {
+		ancli.Warnf("smartTV audio probe for %v: %v", item.Name, err)
+		return false
+	}
+	for _, stream := range info.Streams {
+		if stream.CodecType != "audio" {
+			continue
+		}
+		switch strings.ToLower(stream.CodecName) {
+		case "aac", "mp3", "ac3", "eac3":
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // StreamHandlerFunc by stripping out the substitle streams using ffmpeg from video media found at
