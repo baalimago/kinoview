@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/baalimago/kinoview/internal/model"
+	"github.com/baalimago/kinoview/internal/series"
 )
 
 func Test_extractShowMetadata(t *testing.T) {
@@ -600,4 +601,125 @@ func Test_showsHandler(t *testing.T) {
 			t.Fatalf("expected second show 'Stargate SG-1', got '%s'", resp.Shows[1].Name)
 		}
 	})
+}
+
+// TestShowsHandler_ThroughSeriesGroup proves the shows page serves the
+// pre-existing grouping through series.Group and keeps no second grouping path.
+func TestShowsHandler_ThroughSeriesGroup(t *testing.T) {
+	t.Parallel()
+	t.Run("newgroup.1 the shows page serves series.NewGroup().Series", func(t *testing.T) {
+		items := []model.Item{
+			{ID: "sg2", Name: "Stargate.SG-1.S02E01.mkv", Path: "/media/Stargate.SG-1.S02E01.mkv", MIMEType: "video/x-matroska"},
+			{ID: "sg11", Name: "Stargate.SG-1.S01E01.mkv", Path: "/media/Stargate.SG-1.S01E01.mkv", MIMEType: "video/x-matroska"},
+			{ID: "office", Name: "The.Office.S03E05.mkv", Path: "/media/The.Office.S03E05.mkv", MIMEType: "video/x-matroska"},
+			{ID: "movie", Name: "Shutter.Island.2010.mkv", Path: "/media/Shutter.Island.2010.mkv", MIMEType: "video/x-matroska"},
+			{ID: "image", Name: "cover.jpg", Path: "/media/cover.jpg", MIMEType: "image/jpeg"},
+		}
+		idx := &Indexer{store: &mockStore{items: items}}
+		rec := httptest.NewRecorder()
+		idx.showsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/shows", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var resp model.ShowsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		gotJSON, err := json.Marshal(resp.Shows)
+		if err != nil {
+			t.Fatalf("marshal shows: %v", err)
+		}
+		wantJSON, err := json.Marshal(series.NewGroup().Series(items))
+		if err != nil {
+			t.Fatalf("marshal series grouping: %v", err)
+		}
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("shows body %s is not the series grouping %s", gotJSON, wantJSON)
+		}
+	})
+}
+
+// TestSeriesParserAgreement pins the file-name parser internal/media keeps for
+// suggestion views to the one series.Group uses: the pattern halves used to be
+// a verbatim second copy (R1-02), so any drift must fail here.
+func TestSeriesParserAgreement(t *testing.T) {
+	t.Parallel()
+
+	paths := []string{
+		"/media/The.Office.S03E05.mkv",
+		"/media/Fargo.2x04.mkv",
+		"/media/Show Season 2 Episode 3.mkv",
+		"/media/Show.E02.mkv",
+		"/media/Westworld_S01E02.mkv",
+		"/media/The Wire S02E03.mkv",
+		"/media/Saw.2004.1280x720.mkv",
+		"/media/Shutter.Island.2010.mkv",
+	}
+
+	t.Run("path positions match series.Group", func(t *testing.T) {
+		for _, p := range paths {
+			item := model.Item{ID: p, Name: p, Path: p, MIMEType: "video/x-matroska"}
+			season, episode, ok := parseSeasonEpisodeFromPath(p)
+			shows := series.NewGroup().Series([]model.Item{item})
+			if !ok {
+				if len(shows) != 0 {
+					t.Fatalf("%s: media parser found no position, series.Group produced %v", p, shows)
+				}
+				continue
+			}
+			show := singleGroupedEpisode(t, shows)
+			if show.Season != season || show.Episode != episode {
+				t.Fatalf("%s: media parser says s%de%d, series.Group says s%de%d",
+					p, season, episode, show.Season, show.Episode)
+			}
+		}
+	})
+
+	t.Run("show metadata matches series.Group", func(t *testing.T) {
+		meta := func(raw string) *json.RawMessage {
+			r := json.RawMessage(raw)
+			return &r
+		}
+		items := []model.Item{}
+		for _, p := range paths {
+			items = append(items, model.Item{ID: p, Name: p, Path: p, MIMEType: "video/x-matroska"})
+		}
+		items = append(items,
+			model.Item{ID: "meta", Name: "Stargate.SG-1.S07E08.mkv", Path: "/media/Stargate.SG-1.S07E08.mkv", MIMEType: "video/x-matroska", Metadata: meta(`{"season":9,"episode":15}`)},
+			model.Item{ID: "meta-str", Name: "Another.Show.S03E07.mkv", Path: "/media/Another.Show.S03E07.mkv", MIMEType: "video/x-matroska", Metadata: meta(`{"season":"4","episode":"5"}`)},
+			model.Item{ID: "meta-noname", Name: "00105.mkv", Path: "/media/00105.mkv", MIMEType: "video/x-matroska", Metadata: meta(`{"season":1,"episode":5}`)},
+			model.Item{ID: "meta-malformed", Name: "Broken.Show.S01E02.mkv", Path: "/media/Broken.Show.S01E02.mkv", MIMEType: "video/x-matroska", Metadata: meta(`{"season":`)},
+		)
+
+		for _, item := range items {
+			showName, season, episode, ok := extractShowMetadata(item)
+			shows := series.NewGroup().Series([]model.Item{item})
+			if !ok {
+				if len(shows) != 0 {
+					t.Fatalf("%s: media parser found no metadata, series.Group produced %v", item.ID, shows)
+				}
+				continue
+			}
+			if len(shows) != 1 {
+				t.Fatalf("%s: media parser found %q s%de%d, series.Group produced %d shows",
+					item.ID, showName, season, episode, len(shows))
+			}
+			grouped := singleGroupedEpisode(t, shows)
+			if shows[0].Name != showName || grouped.Season != season || grouped.Episode != episode {
+				t.Fatalf("%s: media parser says %q s%de%d, series.Group says %q s%de%d",
+					item.ID, showName, season, episode, shows[0].Name, grouped.Season, grouped.Episode)
+			}
+		}
+	})
+}
+
+// singleGroupedEpisode returns the one episode series.Group placed in its one
+// show and season.
+func singleGroupedEpisode(t *testing.T, shows []model.ShowSeries) model.ShowEpisode {
+	t.Helper()
+	if len(shows) != 1 || len(shows[0].Seasons) != 1 || len(shows[0].Seasons[0].Episodes) != 1 {
+		t.Fatalf("expected exactly one show, season and episode, got %v", shows)
+	}
+	return shows[0].Seasons[0].Episodes[0]
 }

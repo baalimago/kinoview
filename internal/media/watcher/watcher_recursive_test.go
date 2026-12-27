@@ -144,6 +144,75 @@ func Test_recursiveWatcher_checkFile(t *testing.T) {
 	})
 }
 
+// emittedIdentity is the item the watcher emitted beside the file identity the
+// test wrote and statted.
+type emittedIdentity struct {
+	item    model.Item
+	path    string
+	size    int64
+	modTime time.Time
+}
+
+// emitIdentityFile writes a supported media file with a known size and mtime
+// and returns the item checkFile emitted for it.
+func emitIdentityFile(t *testing.T) emittedIdentity {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "identity.mp4")
+	content := []byte{0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32, 0x00, 0x00, 0x00, 0x00, 0x6D, 0x70, 0x34, 0x31, 0x6D, 0x70, 0x34, 0x32}
+	if err := os.WriteFile(p, content, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	modTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(p, modTime, modTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	rw := newTestRecursiveWatcher(t)
+	rw.updates = make(chan model.Item, 1)
+	if err := rw.checkFile(p); err != nil {
+		t.Fatalf("checkFile: %v", err)
+	}
+	var got model.Item
+	select {
+	case got = <-rw.updates:
+	case <-time.After(time.Second):
+		t.Fatal("no item emitted")
+	}
+	return emittedIdentity{item: got, path: p, size: int64(len(content)), modTime: modTime}
+}
+
+// TestRecursiveWatcher_CheckFileIdentity proves the recursive watcher fills
+// Size and ModTime from the stat result of the emitted path.
+func TestRecursiveWatcher_CheckFileIdentity(t *testing.T) {
+	t.Run("watcher.checkfile.1 emitted item carries the statted size and mtime", func(t *testing.T) {
+		got := emitIdentityFile(t)
+		if got.item.Path != got.path {
+			t.Fatalf("expected path %q, got %q", got.path, got.item.Path)
+		}
+		if got.item.Size != got.size {
+			t.Fatalf("expected size %d, got %d", got.size, got.item.Size)
+		}
+		if !got.item.ModTime.Equal(got.modTime) {
+			t.Fatalf("expected modtime %v, got %v", got.modTime, got.item.ModTime)
+		}
+	})
+
+	t.Run("item.size.1 emitted item carries the statted file size", func(t *testing.T) {
+		got := emitIdentityFile(t)
+		if got.item.Size != got.size {
+			t.Fatalf("expected size %d, got %d", got.size, got.item.Size)
+		}
+	})
+
+	t.Run("item.modtime.1 emitted item carries the statted modification time", func(t *testing.T) {
+		got := emitIdentityFile(t)
+		if !got.item.ModTime.Equal(got.modTime) {
+			t.Fatalf("expected modtime %v, got %v", got.modTime, got.item.ModTime)
+		}
+	})
+}
+
 func Test_detectMediaMIME(t *testing.T) {
 	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}
 	isom := []byte{

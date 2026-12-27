@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baalimago/go_away_boilerplate/pkg/testboil"
 	"github.com/baalimago/kinoview/internal/agents"
 	"github.com/baalimago/kinoview/internal/media/suggestions"
 	"github.com/baalimago/kinoview/internal/model"
@@ -161,7 +162,7 @@ func TestHandleDisconnect_Debounced(t *testing.T) {
 
 	// First trigger starts a cascade.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// Second trigger within debounce window is suppressed. The debounce check
 	// runs synchronously in triggerCascade, so a short settle proves no
@@ -182,14 +183,14 @@ func TestHandleDisconnect_AfterDebounceWindow(t *testing.T) {
 
 	// First trigger.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// Advance clock past debounce window.
 	cv.add(40 * time.Second)
 
 	// Second trigger after window is allowed.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 }
 
 func TestHandleDisconnect_ZeroDebounce(t *testing.T) {
@@ -197,10 +198,10 @@ func TestHandleDisconnect_ZeroDebounce(t *testing.T) {
 	idx := newTestIndexer(t, fb, WithButlerDebounce(0))
 
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 }
 
 // --- Single-flight tests ---
@@ -213,7 +214,7 @@ func TestHandleDisconnect_SingleFlightCoalesces(t *testing.T) {
 
 	// First trigger starts but blocks.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// Second trigger should set rerun flag, not start a new goroutine. The
 	// first cascade is blocked in PrepSuggestions; a wrongly-started second
@@ -229,7 +230,7 @@ func TestHandleDisconnect_SingleFlightCoalesces(t *testing.T) {
 	close(blockCh)
 
 	// The rerun should have executed: total 2 calls (original + rerun).
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 }
 
 func TestHandleDisconnect_ErrorReleasesLock(t *testing.T) {
@@ -238,12 +239,12 @@ func TestHandleDisconnect_ErrorReleasesLock(t *testing.T) {
 	idx := newTestIndexer(t, fb)
 
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// After error, lock should be released; next trigger starts a new cascade.
 	fb.setError(nil)
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 }
 
 func TestHandleDisconnect_PanicReleasesLock(t *testing.T) {
@@ -252,12 +253,12 @@ func TestHandleDisconnect_PanicReleasesLock(t *testing.T) {
 	idx := newTestIndexer(t, fb)
 
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// After panic recovery, lock should be released; next trigger starts a new cascade.
 	fb.setPanic(nil)
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 }
 
 func TestHandleDisconnect_TimeoutReleasesLock(t *testing.T) {
@@ -267,7 +268,7 @@ func TestHandleDisconnect_TimeoutReleasesLock(t *testing.T) {
 	idx := newTestIndexer(t, fb)
 
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// Lock should still be held (cascade in flight).
 	idx.butlerMu.Lock()
@@ -279,7 +280,7 @@ func TestHandleDisconnect_TimeoutReleasesLock(t *testing.T) {
 
 	// Unblock to complete the cascade.
 	close(blockCh)
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 
 	idx.butlerMu.Lock()
 	inFlight = idx.butlerInFlight
@@ -347,7 +348,7 @@ func TestHandleDisconnect_MinimalContextRuns(t *testing.T) {
 	fb := &fakeButler{}
 	idx := newTestIndexer(t, fb)
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 }
 
 func TestHandleDisconnect_LastPlayedNameOnlyRuns(t *testing.T) {
@@ -371,7 +372,7 @@ func TestHandleDisconnect_LastPlayedNameOnlyRuns(t *testing.T) {
 	t.Cleanup(func() { _ = idx.Close() })
 	idx.store = &mockStore{items: []model.Item{}}
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 }
 
 // --- Disconnect reason tests ---
@@ -382,7 +383,7 @@ func TestHandleDisconnect_ImmediateReasons(t *testing.T) {
 			fb := &fakeButler{}
 			idx := newTestIndexer(t, fb)
 			idx.handleDisconnect(reason)
-			waitForCascade(fb, 1)
+			waitForCascade(t, fb, 1)
 		})
 	}
 }
@@ -431,7 +432,7 @@ func TestHandleDisconnect_ConcurrentTriggers(t *testing.T) {
 	close(barrier)
 
 	// Wait for cascades to finish (including any coalesced rerun).
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 
 	calls := fb.callCount()
 	// With the barrier, all 20 triggers signal before the first cascade
@@ -500,15 +501,56 @@ func TestHandleDisconnect_ShutdownMidCascade(t *testing.T) {
 	idx := newTestIndexer(t, fb)
 
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// Simulate shutdown by completing the cascade.
 	close(blockCh)
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 
 	if fb.callCount() != 1 {
 		t.Errorf("expected 1 call, got %d", fb.callCount())
 	}
+}
+
+// TestIndexerClose_WaitsForInFlightCascade proves Close does not return while
+// a cascade still writes suggestions, and returns once the cascade finishes.
+func TestIndexerClose_WaitsForInFlightCascade(t *testing.T) {
+	blockCh := make(chan struct{})
+	fb := &fakeButler{}
+	fb.setBlock(blockCh)
+	idx := newTestIndexer(t, fb)
+
+	idx.handleDisconnect(reasonSocketError)
+	waitForCascade(t, fb, 1)
+
+	closed := make(chan error, 1)
+	go func() { closed <- idx.Close() }()
+
+	testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
+		idx.butlerMu.Lock()
+		defer idx.butlerMu.Unlock()
+		return idx.butlerClosed
+	}, 2*time.Second, 5*time.Millisecond)
+
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned while cascade was in flight: %v", err)
+	default:
+	}
+
+	close(blockCh)
+
+	testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatalf("Close returned error: %v", err)
+			}
+			return true
+		default:
+			return false
+		}
+	}, 2*time.Second, 5*time.Millisecond)
 }
 
 // --- Rerun debounce check ---
@@ -523,7 +565,7 @@ func TestHandleDisconnect_RerunRespectsDebounce(t *testing.T) {
 	idx := newTestIndexer(t, fb, withClock(clock), WithButlerDebounce(30*time.Second))
 
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 
 	// Second trigger sets rerun flag (not debounced — cascade still in flight).
 	idx.handleDisconnect(reasonSocketError)
@@ -537,7 +579,7 @@ func TestHandleDisconnect_RerunRespectsDebounce(t *testing.T) {
 
 	// Unblock — rerun should fire because debounce window passed.
 	close(blockCh)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 }
 
 func TestDisconnectReason_String(t *testing.T) {
@@ -580,35 +622,34 @@ func advanceClock(p *atomic.Pointer[time.Time], d time.Duration) {
 // waitForCascade polls until the butler has been called expectedCalls times.
 // Budget is generous: cascades run on a goroutine and must tolerate slow
 // machines and -race overhead without turning into flakes.
-func waitForCascade(fb *fakeButler, expectedCalls int) {
-	for range 200 {
-		if fb.callCount() >= expectedCalls {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+func waitForCascade(t *testing.T, fb *fakeButler, expectedCalls int) {
+	t.Helper()
+	testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
+		return fb.callCount() >= expectedCalls
+	}, 2*time.Second, 10*time.Millisecond)
 }
 
 // waitForButlerIdle polls until no cascade is in flight and stays idle across
 // two consecutive polls. triggerCascade sets butlerInFlight synchronously, so
 // once handleDisconnect returns a cascade cycle is running (unless the trigger
 // was suppressed); observing idle twice means any rerun it spawned completed.
-func waitForButlerIdle(idx *Indexer) {
+func waitForButlerIdle(t *testing.T, idx *Indexer) {
+	t.Helper()
 	idle := 0
-	for range 300 {
+	testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
 		idx.butlerMu.Lock()
 		busy := idx.butlerInFlight
 		idx.butlerMu.Unlock()
 		if !busy {
 			idle++
 			if idle >= 2 {
-				return
+				return true
 			}
 		} else {
 			idle = 0
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return false
+	}, 3*time.Second, 10*time.Millisecond)
 }
 
 func TestCascade_CacheHit(t *testing.T) {
@@ -619,7 +660,7 @@ func TestCascade_CacheHit(t *testing.T) {
 
 	// First cascade: butler runs.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("first cascade: expected 1 call, got %d", fb.callCount())
 	}
@@ -628,7 +669,7 @@ func TestCascade_CacheHit(t *testing.T) {
 	// whole cycle (and any coalesced rerun) to complete before asserting the
 	// butler was not called again.
 	idx.handleDisconnect(reasonSocketError)
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 	if fb.callCount() != 1 {
 		t.Fatalf("cache hit: expected still 1 call, got %d", fb.callCount())
 	}
@@ -642,7 +683,7 @@ func TestCascade_LibraryChange(t *testing.T) {
 
 	// First cascade.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("first cascade: expected 1 call, got %d", fb.callCount())
 	}
@@ -653,7 +694,7 @@ func TestCascade_LibraryChange(t *testing.T) {
 
 	// Second cascade: library changed, must be a miss.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 	if fb.callCount() != 2 {
 		t.Fatalf("library change: expected 2 calls, got %d", fb.callCount())
 	}
@@ -667,7 +708,7 @@ func TestCascade_ContextChange(t *testing.T) {
 
 	// First cascade.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("first cascade: expected 1 call, got %d", fb.callCount())
 	}
@@ -681,7 +722,7 @@ func TestCascade_ContextChange(t *testing.T) {
 
 	// Second cascade: context changed, must be a miss.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 	if fb.callCount() != 2 {
 		t.Fatalf("context change: expected 2 calls, got %d", fb.callCount())
 	}
@@ -695,14 +736,14 @@ func TestCascade_TTLExpiry(t *testing.T) {
 
 	// First cascade.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("first cascade: expected 1 call, got %d", fb.callCount())
 	}
 
 	// Within TTL: cache hit.
 	idx.handleDisconnect(reasonSocketError)
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 	if fb.callCount() != 1 {
 		t.Fatalf("within TTL: expected still 1 call, got %d", fb.callCount())
 	}
@@ -712,7 +753,7 @@ func TestCascade_TTLExpiry(t *testing.T) {
 
 	// Past TTL: cache miss, new call.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 	if fb.callCount() != 2 {
 		t.Fatalf("past TTL: expected 2 calls, got %d", fb.callCount())
 	}
@@ -727,7 +768,7 @@ func TestCascade_DoesNotCacheEmpty(t *testing.T) {
 	// First cascade: empty result. Wait for the cascade cycle to complete
 	// (suggestions updated, fingerprint not stored) before touching idx.butler.
 	idx.handleDisconnect(reasonSocketError)
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 
 	// Build a second Indexer pointing at the same suggestions file to avoid
 	// racing on idx.butler assignment.
@@ -737,7 +778,7 @@ func TestCascade_DoesNotCacheEmpty(t *testing.T) {
 
 	// Second cascade: should NOT be cached (empty result was not stored).
 	idx2.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("empty result must not be cached: expected 1 call, got %d", fb.callCount())
 	}
@@ -752,7 +793,7 @@ func TestCascade_DoesNotCacheError(t *testing.T) {
 
 	// First cascade: error.
 	idx.handleDisconnect(reasonSocketError)
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 	callsAfterError := fb.callCount()
 
 	// Fix the butler.
@@ -760,7 +801,7 @@ func TestCascade_DoesNotCacheError(t *testing.T) {
 
 	// Second cascade: should NOT be cached (error result).
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, callsAfterError+1)
+	waitForCascade(t, fb, callsAfterError+1)
 	if fb.callCount() != callsAfterError+1 {
 		t.Fatalf("error result must not be cached: expected %d calls, got %d", callsAfterError+1, fb.callCount())
 	}
@@ -772,14 +813,14 @@ func TestCascade_CacheDisabled(t *testing.T) {
 
 	// First cascade.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("first cascade: expected 1 call, got %d", fb.callCount())
 	}
 
 	// Second cascade: caching disabled, still calls.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 	if fb.callCount() != 2 {
 		t.Fatalf("cache disabled: expected 2 calls, got %d", fb.callCount())
 	}
@@ -793,7 +834,7 @@ func TestCascade_ClockSkew(t *testing.T) {
 
 	// First cascade at T+0.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("first cascade: expected 1 call, got %d", fb.callCount())
 	}
@@ -803,7 +844,7 @@ func TestCascade_ClockSkew(t *testing.T) {
 
 	// The generated timestamp is ahead of now → negative age → treat as miss.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 	if fb.callCount() != 2 {
 		t.Fatalf("clock skew: expected 2 calls, got %d", fb.callCount())
 	}
@@ -829,14 +870,14 @@ func TestCascade_VersionBump(t *testing.T) {
 
 	// First cascade stores suggestions at the current version (3).
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 1)
+	waitForCascade(t, fb, 1)
 	if fb.callCount() != 1 {
 		t.Fatalf("first cascade: expected 1 call, got %d", fb.callCount())
 	}
 
 	// Second cascade: identical inputs → cache hit.
 	idx.handleDisconnect(reasonSocketError)
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 	if fb.callCount() != 1 {
 		t.Fatalf("cache hit: expected still 1 call, got %d", fb.callCount())
 	}
@@ -849,7 +890,7 @@ func TestCascade_VersionBump(t *testing.T) {
 
 	// Third cascade: version mismatch → cache miss, butler called again.
 	idx.handleDisconnect(reasonSocketError)
-	waitForCascade(fb, 2)
+	waitForCascade(t, fb, 2)
 	if fb.callCount() != 2 {
 		t.Fatalf("version bump: expected 2 calls (cache miss from version mismatch), got %d", fb.callCount())
 	}
@@ -869,7 +910,7 @@ func TestHandleConnect_DisconnectNoDeadlock(t *testing.T) {
 	}
 
 	// Allow any in-flight cascades to settle.
-	waitForButlerIdle(idx)
+	waitForButlerIdle(t, idx)
 
 	// At least one cascade should have completed. The exact count depends on
 	// debounce coalescing; the important property is no deadlock and no panic.

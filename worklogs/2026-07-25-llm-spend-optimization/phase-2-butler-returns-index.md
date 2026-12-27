@@ -112,7 +112,7 @@ odd suggestion, which is the same failure mode the semantic indexer already has.
 | `index` valid, `items` empty                     | Fallback path; `semanticIndexerSelect` returns its existing invalid-index error | `TestResolveItem_EmptyItems`                  |
 | Indexer fallback itself fails                     | `prepSuggestion` returns the wrapped error; other suggestions unaffected | `TestPrepSuggestions_PartialIndexerFailure`   |
 | All three suggestions fail to resolve            | Errors logged; **see README C7** — must not silently return `(nil, nil)`. Phase 8 owns the fix; this phase adds the failing test | `TestPrepSuggestions_AllFailDoesNotReturnNilNil` (expected to fail until Phase 8) |
-| Duplicate indices across suggestions             | Both resolve; duplicates are the butler's editorial choice, not an error | `TestResolveItem_DuplicateIndices`            |
+| Duplicate indices across suggestions             | Both resolve; duplicates are the butler's skipperial choice, not an error | `TestResolveItem_DuplicateIndices`            |
 
 ## Implementation notes
 

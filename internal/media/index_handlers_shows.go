@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/baalimago/kinoview/internal/model"
+	"github.com/baalimago/kinoview/internal/series"
 )
 
 // showRE holds a compiled regex and whether it captures season+episode or just episode.
@@ -130,11 +131,6 @@ func extractShowMetadata(it model.Item) (showName string, season int, episode in
 	return showName, season, episode, true
 }
 
-// normalizeShowName produces a canonical key for grouping.
-func normalizeShowName(name string) string {
-	return strings.TrimSpace(strings.ToLower(name))
-}
-
 // showsHandler serves the library browser: series grouped into seasons and
 // episodes, and the standalone movies beside them.
 func (i *Indexer) showsHandler() http.HandlerFunc {
@@ -155,54 +151,9 @@ func (i *Indexer) showsHandler() http.HandlerFunc {
 // sidebar offers: series (season → episode) and standalone movies.
 func buildLibraryView(items []model.Item) model.ShowsResponse {
 	return model.ShowsResponse{
-		Shows:  buildSeries(items),
+		Shows:  series.NewGroup().Series(items),
 		Movies: buildMovies(items),
 	}
-}
-
-// seriesBuilder accumulates episodes into their show and season while keeping
-// the order the shows were first seen.
-type seriesBuilder struct {
-	byKey map[string]*model.ShowSeries
-	order []string
-}
-
-// buildSeries groups the episodes of the library into shows and seasons.
-func buildSeries(items []model.Item) []model.ShowSeries {
-	b := seriesBuilder{byKey: make(map[string]*model.ShowSeries)}
-	for _, item := range items {
-		b.add(item)
-	}
-	shows := make([]model.ShowSeries, 0, len(b.order))
-	for _, key := range b.order {
-		shows = append(shows, *b.byKey[key])
-	}
-	sort.Slice(shows, func(a, c int) bool {
-		return strings.ToLower(shows[a].Name) < strings.ToLower(shows[c].Name)
-	})
-	return shows
-}
-
-// add places one item into its show and season. Items that are not episodes are
-// ignored: buildMovies picks them up.
-func (b *seriesBuilder) add(item model.Item) {
-	if !strings.Contains(item.MIMEType, "video") {
-		return
-	}
-	if isExtra(item) {
-		return
-	}
-	showName, season, episode, ok := extractShowMetadata(item)
-	if !ok {
-		return
-	}
-	show := b.show(showName)
-	show.Seasons = addEpisode(show.Seasons, model.ShowEpisode{
-		Item:     item,
-		ShowName: showName,
-		Season:   season,
-		Episode:  episode,
-	})
 }
 
 // isExtra reports whether the classifier filed the item as a bonus feature of a
@@ -210,40 +161,6 @@ func (b *seriesBuilder) add(item model.Item) {
 // view: it has no position a season can hold and no title a movie row can show.
 func isExtra(item model.Item) bool {
 	return mdString(metadataMap(item.Metadata), "extra_to") != ""
-}
-
-// show returns the show for the name, creating it on first sight.
-func (b *seriesBuilder) show(name string) *model.ShowSeries {
-	key := normalizeShowName(name)
-	show, exists := b.byKey[key]
-	if exists {
-		return show
-	}
-	show = &model.ShowSeries{Name: name, Seasons: []model.ShowSeason{}}
-	b.byKey[key] = show
-	b.order = append(b.order, key)
-	return show
-}
-
-// addEpisode inserts the episode into its season, keeping the seasons ordered
-// by number and the episodes by episode number.
-func addEpisode(seasons []model.ShowSeason, ep model.ShowEpisode) []model.ShowSeason {
-	for idx := range seasons {
-		if seasons[idx].Season != ep.Season {
-			continue
-		}
-		seasons[idx].Episodes = insertEpisode(seasons[idx].Episodes, ep)
-		return seasons
-	}
-	seasons = append(seasons, model.ShowSeason{Season: ep.Season, Episodes: []model.ShowEpisode{ep}})
-	sort.Slice(seasons, func(a, b int) bool { return seasons[a].Season < seasons[b].Season })
-	return seasons
-}
-
-func insertEpisode(episodes []model.ShowEpisode, ep model.ShowEpisode) []model.ShowEpisode {
-	episodes = append(episodes, ep)
-	sort.SliceStable(episodes, func(a, b int) bool { return episodes[a].Episode < episodes[b].Episode })
-	return episodes
 }
 
 // releaseYearRE matches the release year a file name carries, which is where
@@ -255,11 +172,12 @@ var releaseYearRE = regexp.MustCompile(`(?i)\s(19|20)\d{2}(\s|$)`)
 // they are left out of both views.
 func buildMovies(items []model.Item) []model.ShowMovie {
 	movies := make([]model.ShowMovie, 0, len(items))
+	episodes := episodeKeys(series.NewGroup().Series(items))
 	for _, item := range items {
 		if !strings.Contains(item.MIMEType, "video") {
 			continue
 		}
-		if _, _, _, isEpisode := extractShowMetadata(item); isEpisode {
+		if _, isEpisode := episodes[itemKey(item)]; isEpisode {
 			continue
 		}
 		view := resolveSuggestionView(item)
@@ -287,6 +205,27 @@ func buildMovies(items []model.Item) []model.ShowMovie {
 		return movies[a].ID < movies[b].ID
 	})
 	return movies
+}
+
+// episodeKeys collects the identity of every item the series grouping placed
+// in a show season. Movies are the video items in none of them.
+func episodeKeys(shows []model.ShowSeries) map[string]struct{} {
+	keys := make(map[string]struct{})
+	for _, show := range shows {
+		for _, season := range show.Seasons {
+			for _, ep := range season.Episodes {
+				keys[itemKey(ep.Item)] = struct{}{}
+			}
+		}
+	}
+	return keys
+}
+
+func itemKey(item model.Item) string {
+	if item.ID != "" {
+		return item.ID
+	}
+	return item.Path
 }
 
 // movieTitleFallback reads a title and its release year off the file name of an

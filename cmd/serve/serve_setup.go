@@ -1,10 +1,12 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/baalimago/clai/pkg/text/models"
 	"github.com/baalimago/go_away_boilerplate/pkg/ancli"
@@ -23,6 +26,7 @@ import (
 	"github.com/baalimago/kinoview/internal/agents/classifier"
 	"github.com/baalimago/kinoview/internal/agents/concierge"
 	"github.com/baalimago/kinoview/internal/agents/recommender"
+	"github.com/baalimago/kinoview/internal/agents/skipper"
 	"github.com/baalimago/kinoview/internal/agents/slivingdoc"
 	"github.com/baalimago/kinoview/internal/agents/tools"
 	"github.com/baalimago/kinoview/internal/agents/troupe"
@@ -31,6 +35,7 @@ import (
 	"github.com/baalimago/kinoview/internal/media/storage"
 	"github.com/baalimago/kinoview/internal/media/stream"
 	"github.com/baalimago/kinoview/internal/media/suggestions"
+	"github.com/baalimago/kinoview/internal/series"
 	wd41serve "github.com/baalimago/wd-41/cmd/serve"
 )
 
@@ -250,7 +255,115 @@ func (c *command) Setup(ctx context.Context) error {
 		return fmt.Errorf("c.indexer.Setup failed to setup Indexer, err: %w", err)
 	}
 
+	if err := c.setupSkipper(store, store); err != nil {
+		return err
+	}
+
 	return nil
+}
+
+// defaultSkipperStartupDelay is the README startup delay: the first skipper tick
+// runs a minute after the server starts, so the library is indexed first.
+const defaultSkipperStartupDelay = time.Minute
+
+// defaultSkipperVersion is the README SkipperVersion every unit digest carries.
+const defaultSkipperVersion = 1
+
+// setupSkipper wires the skipper: the series children (extractor, fingerprinter,
+// scanner, frame renderer), the factory over them and the tick runtime. With no
+// -skipper NewFactory refuses, so nothing is built: no factory, no runtime
+// and no goroutine exists, and the skip read route still mounts. (E5)
+func (c *command) setupSkipper(writer agents.SkippableWriter, items agents.ItemLister) error {
+	if c.skipperModel == nil || strings.TrimSpace(*c.skipperModel) == "" {
+		return nil
+	}
+	params := series.DefaultParams()
+	ext := series.NewExtractor(params)
+	fp, err := series.NewFingerprinter(ext, params, *c.cacheDir)
+	if err != nil {
+		return fmt.Errorf("skipper: build the fingerprinter: %w", err)
+	}
+	frames, err := series.NewFrameRenderer(seriesRunner{}, params)
+	if err != nil {
+		return fmt.Errorf("skipper: build the frame renderer: %w", err)
+	}
+	factory, err := skipper.NewFactory(
+		skipper.WithModel(*c.skipperModel),
+		skipper.WithConfigDir(*c.configDir),
+		skipper.WithSeries(fp, series.NewScanner(params), frames),
+		skipper.WithWriter(writer),
+	)
+	if err != nil {
+		return fmt.Errorf("-skipper %q: build the skipper factory: %w", *c.skipperModel, err)
+	}
+	runtime, err := skipper.New(
+		skipper.WithInterval(*c.skipperInterval),
+		skipper.WithTimeout(*c.skipperTimeout),
+		skipper.WithStartupDelay(defaultSkipperStartupDelay),
+		skipper.WithStatePath(path.Join(*c.configDir, "skipper", "state.json")),
+		skipper.WithItems(items),
+		skipper.WithGroup(series.NewGroup()),
+		skipper.WithFingerprinter(fp),
+		skipper.WithSkipperFactory(factory),
+		skipper.WithParams(params),
+		skipper.WithSkipperVersion(defaultSkipperVersion),
+	)
+	if err != nil {
+		return fmt.Errorf("build the skipper runtime (check -skipperInterval and -skipperTimeout): %w", err)
+	}
+	c.skipperFactory = factory
+	c.skipperRuntime = runtime
+	ancli.Noticef("skipper ready: model %q, first tick in %v, one scan unit per %v",
+		*c.skipperModel, defaultSkipperStartupDelay, *c.skipperInterval)
+	return nil
+}
+
+// seriesRunner runs the series decoders (ffprobe, ffmpeg) as child processes:
+// the production series.CommandRunner the skipper's frame renderer reads.
+type seriesRunner struct{}
+
+// Output runs name to completion and returns its stdout; a failure carries the
+// child's drained stderr. (commandrunner.output.1)
+func (seriesRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, seriesFailure(name, args, err, &stderr)
+	}
+	return out, nil
+}
+
+// Pipe starts name and returns its stdout with a wait func that reaps the child;
+// stderr drains into a buffer os/exec fills, so a chatty child never blocks.
+// (commandrunner.pipe.1)
+func (seriesRunner) Pipe(ctx context.Context, name string, args ...string) (io.ReadCloser, func() error, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("serve: series runner: stdout of %s: %w", name, err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, seriesFailure(name, args, err, &stderr)
+	}
+	return stdout, func() error {
+		if err := cmd.Wait(); err != nil {
+			return seriesFailure(name, args, err, &stderr)
+		}
+		return nil
+	}, nil
+}
+
+// seriesFailure names the decoder command and carries its drained stderr.
+func seriesFailure(name string, args []string, err error, stderr *bytes.Buffer) error {
+	command := strings.TrimSpace(name + " " + strings.Join(args, " "))
+	if text := strings.TrimSpace(stderr.String()); text != "" {
+		return fmt.Errorf("serve: %s: %w: %s", command, err, text)
+	}
+	return fmt.Errorf("serve: %s: %w", command, err)
 }
 
 // troupeParts is what the troupe wiring hands the indexer: the generation

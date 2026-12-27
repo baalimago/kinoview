@@ -19,6 +19,7 @@ import (
 	"github.com/baalimago/kinoview/internal/media/suggestions"
 	int_watcher "github.com/baalimago/kinoview/internal/media/watcher"
 	"github.com/baalimago/kinoview/internal/model"
+	"github.com/baalimago/kinoview/internal/series"
 )
 
 type Storage interface {
@@ -118,6 +119,13 @@ type Indexer struct {
 	// allows it, so an idle server spends nothing.
 	audience chan struct{}
 
+	// The series scan pipeline: fingerprint, scan and frame render. The
+	// skippable read route holds no reference to any of them — GET
+	// /skippable/{id} serves the stored segments only. (route.getskippable.4)
+	seriesFingerprinter series.Fingerprinter
+	seriesScanner       series.Scanner
+	seriesRenderer      series.FrameRenderer
+
 	// Agent support managers
 	clientContextMgr agents.ClientContextManager
 	suggestions      *suggestions.Manager
@@ -135,6 +143,8 @@ type Indexer struct {
 	butlerInFlight       bool
 	butlerRerunRequested bool
 	butlerRerunConsumed  bool
+	butlerClosed         bool
+	cascadeWG            sync.WaitGroup
 	butlerMu             sync.Mutex
 	clock                func() time.Time
 
@@ -478,6 +488,10 @@ func (i *Indexer) Start(ctx context.Context) error {
 // after Start has returned: Watch closes the underlying watcher on return, and
 // recursiveWatcher.Close is idempotent.
 func (i *Indexer) Close() error {
+	i.butlerMu.Lock()
+	i.butlerClosed = true
+	i.butlerMu.Unlock()
+	i.cascadeWG.Wait()
 	if i.watcher == nil {
 		return nil
 	}
@@ -772,6 +786,13 @@ func (i *Indexer) Handler() http.Handler {
 	mux.HandleFunc("/recommend", i.recomendHandler())
 	mux.HandleFunc("/suggestions", i.suggestionsHandler())
 	mux.HandleFunc("/shows", i.showsHandler())
+	// The skippable read route is mounted unconditionally: it answers whether
+	// or not a skipper is configured. (route.getskippable.5)
+	mux.HandleFunc("GET /skippable/{id}", i.skippableHandler())
+	// The method-less pattern routes every non-GET method to the same handler,
+	// so it answers its 405 instead of falling through to the "/" catch-all
+	// store listing. (route.getskippable.3)
+	mux.HandleFunc("/skippable/{id}", i.skippableHandler())
 	mux.HandleFunc("/log", loghandler.Func())
 	mux.HandleFunc("/ws", i.eventStream())
 	return mux

@@ -38,6 +38,10 @@ type Item struct {
 	MIMEType  string
 	Metadata  *json.RawMessage
 
+	// Skippable is the validated annotation set of this item, written only by
+	// agents.SkippableWriter and readable by every read path. (R4)
+	Skippable []SkippableSegment `json:"skippable,omitempty"`
+
 	ClassificationAttempts int       `json:"classificationAttempts,omitempty"`
 	ClassificationLastTry  time.Time `json:"classificationLastTry"`
 	ClassificationError    string    `json:"classificationError,omitempty"`
@@ -47,6 +51,15 @@ type Item struct {
 	// (.srt, .vtt, .sub, .ass, .ssa). Used by the stream manager's findExternal
 	// discovery and surfaced in the media list command.
 	SubtitlePaths []string `json:"subtitlePaths,omitempty"`
+
+	// Size is the underlying file's size in bytes, supplied by repository ingest;
+	// series grouping consumes it as-is and does not stat the path. (S8)
+	//  (item.size.1)
+	Size int64
+	// ModTime is the underlying file's modification time, supplied by repository
+	// ingest; series grouping consumes it as-is and does not stat the path. (S8)
+	//  (item.modtime.1)
+	ModTime time.Time
 }
 
 type ViewMetadata struct {

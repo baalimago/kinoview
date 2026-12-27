@@ -14,6 +14,8 @@ import (
 
 	"github.com/baalimago/clai/pkg/text/models"
 	"github.com/baalimago/go_away_boilerplate/pkg/ancli"
+	"github.com/baalimago/kinoview/internal/agents"
+	"github.com/baalimago/kinoview/internal/agents/skipper"
 )
 
 // The shared agent notebook's external S3 backend (a Docker SeaweedFS, see
@@ -86,9 +88,21 @@ type command struct {
 	pongGrace                     *time.Duration
 	conciergeInterval             *time.Duration
 	conciergeTimeout              *time.Duration
+	// The skipper: opt-in via -skipper (E5).
+	skipperModel    *string
+	skipperInterval *time.Duration
+	skipperTimeout  *time.Duration
 	// The troupe: two flags only (decision 19).
 	troupeModel         *string
 	troupeTokenStoploss *int
+	// skipperFactory and skipperRuntime are the skipper wiring Setup built; both
+	// stay nil without -skipper, so no skipper, goroutine or model call
+	// exists. (E5)
+	skipperFactory agents.SkipperFactory
+	skipperRuntime skipper.Runtime
+	// skipperRunning records that startSkipperRuntime started the tick loop, so a
+	// disabled skipper is observable as "no goroutine".
+	skipperRunning bool
 	// troupeEnabled reports whether Setup wired the troupe facade: the play
 	// API is mounted only then, and a missing notebook or model leaves it
 	// unmounted (404).
@@ -116,6 +130,7 @@ func Command() *command {
 		classificationBurst:           new(int),
 		classificationStartupCooldown: &defaultCooldown,
 		classificationTimeout:         new(time.Duration),
+		skipperModel:                  &defaultModel,
 		troupeModel:                   &defaultModel,
 		troupeTokenStoploss:           new(int),
 	}
@@ -136,6 +151,10 @@ func Command() *command {
 	*ret.conciergeInterval = 6 * time.Hour
 	ret.conciergeTimeout = new(time.Duration)
 	*ret.conciergeTimeout = 10 * time.Minute
+	ret.skipperInterval = new(time.Duration)
+	*ret.skipperInterval = time.Hour
+	ret.skipperTimeout = new(time.Duration)
+	*ret.skipperTimeout = 60 * time.Minute
 	ret.shutdownTimeout = new(time.Duration)
 	*ret.shutdownTimeout = defaultShutdownTimeout
 	ret.slivingdocCommand = new(string)
@@ -247,6 +266,7 @@ func (c *command) Run(ctx context.Context) error {
 			fsErrChan <- indexErr
 		}
 	}()
+	c.startSkipperRuntime(ctx)
 	var retErr error
 	normalShutdown := false
 	select {
@@ -279,6 +299,17 @@ func (c *command) Run(ctx context.Context) error {
 	}
 	ancli.Okf("shutdown complete")
 	return retErr
+}
+
+// startSkipperRuntime runs the skipper tick loop until ctx is done. With no
+// runtime — no -skipper — nothing starts: no goroutine and no tick. (E5)
+func (c *command) startSkipperRuntime(ctx context.Context) {
+	if c.skipperRuntime == nil {
+		return
+	}
+	c.skipperRunning = true
+	ancli.Noticef("starting the skipper tick loop")
+	go c.skipperRuntime.Run(ctx)
 }
 
 // drainTimeout is the wall-clock budget one drain phase may take. A non-positive
@@ -350,6 +381,12 @@ func (c *command) Flagset() *flag.FlagSet {
 	c.pongGrace = fs.Duration("pongGrace", 10*time.Second, "grace period after a pong timeout before a disconnect cascade fires; 0 disables")
 	c.conciergeInterval = fs.Duration("conciergeInterval", 6*time.Hour, "interval between concierge runs")
 	c.conciergeTimeout = fs.Duration("conciergeTimeout", 10*time.Minute, "wall-clock cap for a single concierge run; a run stuck on a looping model is aborted after this and the next run happens at the next interval")
+
+	// The skipper: opt-in via its own model flag. Without it no factory, no
+	// runtime and no goroutine exists, and the skip read route still mounts.
+	c.skipperModel = fs.String("skipper", "", "set to a vision-capable LLM model you'd like to use for the skipper (skippable segment annotation). Supports multiple vendors automatically via clai. If unset, the skipper does not run, no model call is made and the skippable read route still mounts.")
+	c.skipperInterval = fs.Duration("skipperInterval", time.Hour, "interval between skipper ticks; each tick examines at most one eligible scan unit")
+	c.skipperTimeout = fs.Duration("skipperTimeout", 60*time.Minute, "wall-clock cap for a single skipper run; a run still going at its deadline is cancelled and the unit is retried at the next tick")
 
 	// The troupe: the director + critic run one generation per cooldown,
 	// gated on the shared notebook. Two flags only (decision 19).

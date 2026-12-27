@@ -80,10 +80,12 @@ func detectMediaMIME(p string, header []byte) string {
 	return mediaMIMEByExtension[strings.ToLower(filepath.Ext(p))]
 }
 
-// checkFile and emit model.Item on updates channel if file is
-// is video-like or image-like
+// checkFile emits supported media discovered at p.
+//
+//	(watcher.checkfile.1) Every emitted item carries Size and ModTime from the
+//	successful os.Stat result for p. (S8)
 func (rw *recursiveWatcher) checkFile(p string) error {
-	_, err := os.Stat(p)
+	info, err := os.Stat(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("file does not exist: %s", p)
@@ -106,7 +108,13 @@ func (rw *recursiveWatcher) checkFile(p string) error {
 		return nil
 	}
 
-	rw.updates <- model.Item{Name: path.Base(p), Path: p, MIMEType: mimeType}
+	rw.updates <- model.Item{
+		Name:     path.Base(p),
+		Path:     p,
+		MIMEType: mimeType,
+		Size:     info.Size(),
+		ModTime:  info.ModTime(),
+	}
 	return nil
 }
 

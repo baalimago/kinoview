@@ -42,6 +42,12 @@ func Test_store_Setup(t *testing.T) {
 		if errW := os.WriteFile(jsonPath, wantBytes, 0o644); errW != nil {
 			t.Fatalf("failed to create empty store.json: %v", errW)
 		}
+		info, err := os.Stat(jsonPath)
+		if err != nil {
+			t.Fatalf("stat index file: %v", err)
+		}
+		want.Size = info.Size()
+		want.ModTime = info.ModTime()
 
 		_, err = s.Setup(context.Background())
 		if err != nil {
@@ -1084,8 +1090,248 @@ func Test_loadPersistedItems(t *testing.T) {
 	})
 }
 
+// loadedIdentity is the loaded snapshot item beside the stat of its underlying
+// path and the stale identity that was persisted for it.
+type loadedIdentity struct {
+	item       model.Item
+	stat       os.FileInfo
+	contentLen int
+	modTime    time.Time
+	staleSize  int64
+	staleMod   time.Time
+}
+
+// loadIdentityItem persists an item with a stale size and mtime for a stattable
+// underlying path and returns the item loadPersistedItems loaded for it.
+func loadIdentityItem(t *testing.T) loadedIdentity {
+	t.Helper()
+	dir := t.TempDir()
+	underlying := path.Join(dir, "underlying.mkv")
+	content := []byte("0123456789abcdef")
+	if err := os.WriteFile(underlying, content, 0o644); err != nil {
+		t.Fatalf("write underlying: %v", err)
+	}
+	modTime := time.Date(2022, 3, 4, 5, 6, 7, 0, time.UTC)
+	if err := os.Chtimes(underlying, modTime, modTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	info, err := os.Stat(underlying)
+	if err != nil {
+		t.Fatalf("stat underlying: %v", err)
+	}
+
+	staleModTime := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	persisted := model.Item{
+		ID:      "id1",
+		Name:    "n",
+		Path:    underlying,
+		Size:    1,
+		ModTime: staleModTime,
+	}
+	raw, err := json.Marshal(persisted)
+	if err != nil {
+		t.Fatalf("marshal persisted: %v", err)
+	}
+	if err := os.WriteFile(path.Join(dir, "idx1"), raw, 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+
+	s := NewStore(WithStorePath(dir))
+	if err := s.loadPersistedItems(dir); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	s.cacheMu.RLock()
+	got, ok := s.cache["id1"]
+	s.cacheMu.RUnlock()
+	if !ok {
+		t.Fatal("expected cache hit for id1")
+	}
+	return loadedIdentity{
+		item:       got,
+		stat:       info,
+		contentLen: len(content),
+		modTime:    modTime,
+		staleSize:  persisted.Size,
+		staleMod:   staleModTime,
+	}
+}
+
+// TestStore_LoadPersistedItemsFileIdentity proves a loaded item takes its size
+// and mtime from the stat of its underlying path, not from persisted values.
+func TestStore_LoadPersistedItemsFileIdentity(t *testing.T) {
+	t.Parallel()
+	t.Run("store.loadpersisteditems.1 loaded item carries the underlying path's current size and mtime", func(t *testing.T) {
+		got := loadIdentityItem(t)
+		if got.item.Size != int64(got.contentLen) || got.item.Size != got.stat.Size() {
+			t.Fatalf("expected current size %d, got %d", got.stat.Size(), got.item.Size)
+		}
+		if !got.item.ModTime.Equal(got.stat.ModTime()) || !got.item.ModTime.Equal(got.modTime) {
+			t.Fatalf("expected current modtime %v, got %v", got.stat.ModTime(), got.item.ModTime)
+		}
+		if got.item.Size == got.staleSize {
+			t.Fatalf("stale persisted size %d was retained", got.staleSize)
+		}
+		if got.item.ModTime.Equal(got.staleMod) {
+			t.Fatalf("stale persisted modtime %v was retained", got.staleMod)
+		}
+	})
+
+	t.Run("item.size.1 loaded item carries the underlying path's current size", func(t *testing.T) {
+		got := loadIdentityItem(t)
+		if got.item.Size != int64(got.contentLen) || got.item.Size != got.stat.Size() {
+			t.Fatalf("expected current size %d, got %d", got.stat.Size(), got.item.Size)
+		}
+		if got.item.Size == got.staleSize {
+			t.Fatalf("stale persisted size %d was retained", got.staleSize)
+		}
+	})
+
+	t.Run("item.modtime.1 loaded item carries the underlying path's current mtime", func(t *testing.T) {
+		got := loadIdentityItem(t)
+		if !got.item.ModTime.Equal(got.stat.ModTime()) || !got.item.ModTime.Equal(got.modTime) {
+			t.Fatalf("expected current modtime %v, got %v", got.stat.ModTime(), got.item.ModTime)
+		}
+		if got.item.ModTime.Equal(got.staleMod) {
+			t.Fatalf("stale persisted modtime %v was retained", got.staleMod)
+		}
+	})
+}
+
+// restoredIdentity is the snapshot item a bare re-store produced beside the
+// stored and incoming identity the test supplied.
+type restoredIdentity struct {
+	item            model.Item
+	storedID        string
+	metadata        json.RawMessage
+	incomingSize    int64
+	incomingModTime time.Time
+	storedModTime   time.Time
+}
+
+// bareRestoreIdentity stores an item with ID and metadata, re-stores it bare
+// with a new size and mtime, and returns the resulting snapshot item.
+func bareRestoreIdentity(t *testing.T) restoredIdentity {
+	t.Helper()
+	dir := t.TempDir()
+	s := NewStore(WithStorePath(dir), WithStartupWriteDelay(0))
+	f, err := os.CreateTemp(dir, "episode-*.mkv")
+	if err != nil {
+		t.Fatalf("temp file: %v", err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("stargate episode bytes"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	storedModTime := time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)
+	meta := json.RawMessage(`{"name":"Ethon","showName":"Stargate SG-1"}`)
+	storedID := generateID(f.Name())
+	stored := model.Item{
+		ID:       storedID,
+		Name:     "Stargate.SG-1.S09E15.mkv",
+		Path:     f.Name(),
+		MIMEType: "video/x-matroska",
+		Metadata: &meta,
+		Size:     10,
+		ModTime:  storedModTime,
+	}
+	if err := s.Store(context.Background(), stored); err != nil {
+		t.Fatalf("Store stored item: %v", err)
+	}
+
+	incomingModTime := time.Date(2023, 4, 5, 6, 7, 8, 0, time.UTC)
+	incoming := model.Item{
+		Name:     stored.Name,
+		Path:     f.Name(),
+		MIMEType: "video/x-matroska",
+		Size:     999,
+		ModTime:  incomingModTime,
+	}
+	if err := s.Store(context.Background(), incoming); err != nil {
+		t.Fatalf("Store bare restore: %v", err)
+	}
+
+	var got model.Item
+	for _, item := range s.Snapshot() {
+		if item.Name == stored.Name {
+			got = item
+		}
+	}
+	return restoredIdentity{
+		item:            got,
+		storedID:        storedID,
+		metadata:        meta,
+		incomingSize:    incoming.Size,
+		incomingModTime: incomingModTime,
+		storedModTime:   storedModTime,
+	}
+}
+
+// TestStore_BareRestoreIdentity proves a bare re-store keeps the stored ID and
+// metadata while taking the incoming size and mtime.
+func TestStore_BareRestoreIdentity(t *testing.T) {
+	t.Parallel()
+	t.Run("store.store.1 bare re-store keeps stored ID and metadata and takes incoming size and mtime", func(t *testing.T) {
+		got := bareRestoreIdentity(t)
+		if got.item.ID != got.storedID {
+			t.Fatalf("expected stored ID %q, got %q", got.storedID, got.item.ID)
+		}
+		if got.item.Metadata == nil || string(*got.item.Metadata) != string(got.metadata) {
+			t.Fatalf("expected stored metadata %s, got %v", got.metadata, got.item.Metadata)
+		}
+		if got.item.Size != got.incomingSize {
+			t.Fatalf("expected incoming size %d, got %d", got.incomingSize, got.item.Size)
+		}
+		if !got.item.ModTime.Equal(got.incomingModTime) {
+			t.Fatalf("expected incoming modtime %v, got %v", got.incomingModTime, got.item.ModTime)
+		}
+	})
+
+	t.Run("item.size.1 bare re-store takes the incoming file size", func(t *testing.T) {
+		got := bareRestoreIdentity(t)
+		if got.item.Size != got.incomingSize {
+			t.Fatalf("expected incoming size %d, got %d", got.incomingSize, got.item.Size)
+		}
+	})
+
+	t.Run("item.modtime.1 bare re-store takes the incoming modification time", func(t *testing.T) {
+		got := bareRestoreIdentity(t)
+		if !got.item.ModTime.Equal(got.incomingModTime) {
+			t.Fatalf("expected incoming modtime %v, got %v", got.incomingModTime, got.item.ModTime)
+		}
+		if got.item.ModTime.Equal(got.storedModTime) {
+			t.Fatalf("stale stored modtime %v was retained", got.storedModTime)
+		}
+	})
+}
+
 func Test_startupWriteBatching(t *testing.T) {
 	t.Parallel()
+
+	// waitForPersistedItem polls until path holds a complete JSON item whose
+	// match returns true. Polling avoids racing persistToDisk's
+	// truncate-then-encode write (A05).
+	waitForPersistedItem := func(t *testing.T, p string, match func(model.Item) bool) model.Item {
+		t.Helper()
+		var got model.Item
+		testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return false
+			}
+			var item model.Item
+			if err := json.Unmarshal(b, &item); err != nil {
+				return false
+			}
+			if match != nil && !match(item) {
+				return false
+			}
+			got = item
+			return true
+		}, 2*time.Second, 10*time.Millisecond)
+		return got
+	}
+
 	t.Run("defers writes during startup window", func(t *testing.T) {
 		dir := t.TempDir()
 		s := NewStore(WithStorePath(dir), WithStartupWriteDelay(100*time.Millisecond))
@@ -1121,23 +1367,7 @@ func Test_startupWriteBatching(t *testing.T) {
 		}
 
 		// After window expires, flush should write to disk
-		time.Sleep(200 * time.Millisecond)
-		// Poll for the file to appear
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(p); err == nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatalf("read after flush: %v", err)
-		}
-		var onDisk model.Item
-		if err := json.Unmarshal(b, &onDisk); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		onDisk := waitForPersistedItem(t, p, func(it model.Item) bool { return it.Name == "n" })
 		if onDisk.Name != "n" {
 			t.Fatalf("disk name = %q", onDisk.Name)
 		}
@@ -1163,24 +1393,8 @@ func Test_startupWriteBatching(t *testing.T) {
 		}
 
 		// Wait for flush
-		time.Sleep(120 * time.Millisecond)
-		deadline := time.Now().Add(2 * time.Second)
 		p := path.Join(dir, "dup")
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(p); err == nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatalf("read: %v", err)
-		}
-		var onDisk model.Item
-		if err := json.Unmarshal(b, &onDisk); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		onDisk := waitForPersistedItem(t, p, func(it model.Item) bool { return it.Name == "v4" })
 		// Last value wins
 		if onDisk.Name != "v4" {
 			t.Fatalf("disk name = %q, want v4", onDisk.Name)
@@ -1268,21 +1482,7 @@ func Test_startupWriteBatching(t *testing.T) {
 
 		// Poll for file
 		p := path.Join(dir, "ctxflush")
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(p); err == nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatalf("read after cancel: %v", err)
-		}
-		var onDisk model.Item
-		if err := json.Unmarshal(b, &onDisk); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		onDisk := waitForPersistedItem(t, p, func(it model.Item) bool { return it.Name == "cancelled" })
 		if onDisk.Name != "cancelled" {
 			t.Fatalf("disk name = %q", onDisk.Name)
 		}
@@ -1305,18 +1505,11 @@ func Test_startupWriteBatching(t *testing.T) {
 		}
 
 		// Wait for flush
-		time.Sleep(100 * time.Millisecond)
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
+		testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
 			s.dirtyMu.Lock()
-			l := len(s.dirty)
-			s.dirtyMu.Unlock()
-			if l == 0 {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-
+			defer s.dirtyMu.Unlock()
+			return len(s.dirty) == 0
+		}, 2*time.Second, 10*time.Millisecond)
 		s.dirtyMu.Lock()
 		l := len(s.dirty)
 		s.dirtyMu.Unlock()
@@ -1338,7 +1531,9 @@ func Test_startupWriteBatching(t *testing.T) {
 		s.Start(ctx)
 
 		// Wait for window to expire
-		time.Sleep(100 * time.Millisecond)
+		testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
+			return !s.isInStartupWriteWindow()
+		}, 2*time.Second, 5*time.Millisecond)
 
 		item := model.Item{ID: "post", Name: "after"}
 		if err := s.store(item); err != nil {

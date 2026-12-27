@@ -227,6 +227,10 @@ func (s *store) Ready() <-chan struct{} {
 	return s.readyChan
 }
 
+// loadPersistedItems loads persisted items whose underlying paths still exist.
+//
+//	(store.loadpersisteditems.1) Every loaded item carries Size and ModTime from
+//	the os.Stat result for its underlying path, replacing persisted values. (S8)
 func (s *store) loadPersistedItems(storeDirPath string) error {
 	files, err := os.ReadDir(storeDirPath)
 	if err != nil {
@@ -275,7 +279,8 @@ func (s *store) loadPersistedItems(storeDirPath string) error {
 		}
 
 		underlyingFilePath := item.Path
-		if _, err := os.Stat(underlyingFilePath); err != nil {
+		info, err := os.Stat(underlyingFilePath)
+		if err != nil {
 			if os.IsNotExist(err) {
 				ancli.Warnf("couldnt find underlying file: '%v', removing index: '%v'", underlyingFilePath, filePath)
 				// Best-effort cleanup.
@@ -287,6 +292,8 @@ func (s *store) loadPersistedItems(storeDirPath string) error {
 			ancli.Warnf("failed to stat underlying file: '%v' (index: '%v'), err: %v", underlyingFilePath, filePath, err)
 			continue
 		}
+		item.Size = info.Size()
+		item.ModTime = info.ModTime()
 
 		if item.ID == "" {
 			ancli.Warnf("skipping item with empty ID from file: '%v'", filePath)
@@ -405,6 +412,15 @@ func generateID(path string) string {
 
 func (s *store) store(i model.Item) error {
 	s.cacheMu.Lock()
+	// SetSkippable is the only path that changes stored segments
+	// (skippablewriter.setskippable.5, K3). Every whole-item persist path here
+	// (Store, UpdateMetadata, the classification delegator, the classification
+	// resets) carries an item captured earlier, so keep the stored segments
+	// instead of letting the stale value erase them. SetSkippable persists
+	// through commitSkippable and never calls store.
+	if existing, ok := s.cache[i.ID]; ok {
+		i.Skippable = existing.Skippable
+	}
 	s.cache[i.ID] = i
 
 	if s.isInStartupWriteWindow() {
@@ -507,7 +523,11 @@ func (s *store) flushDirty() {
 	ancli.Noticef("flush complete: %v items written", len(keys))
 }
 
-// Store the item in the local json store and add i to the cache
+// Store adds or updates an item.
+//
+//	(store.store.1) When the incoming item has an empty ID and resolves to an
+//	existing stored item, the update keeps the stored ID and metadata while
+//	taking the incoming Size and ModTime. (S8)
 func (s *store) Store(ctx context.Context, i model.Item) error {
 	hadID := i.ID != ""
 	if i.ID == "" {
@@ -525,10 +545,14 @@ func (s *store) Store(ctx context.Context, i model.Item) error {
 		// been moved, update the path
 		if !hadID {
 			maybeNewPath := i.Path
+			incomingSize, incomingModTime := i.Size, i.ModTime
 			i = existingItem
 			i.Path = maybeNewPath
+			i.Size = incomingSize
+			i.ModTime = incomingModTime
 		}
 		i.Metadata = existingItem.Metadata
+		i.Skippable = existingItem.Skippable
 	}
 	if !exists {
 		ancli.Noticef("registering new media: %v", i.Name)

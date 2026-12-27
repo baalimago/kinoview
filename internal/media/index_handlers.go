@@ -94,6 +94,10 @@ func (i *Indexer) triggerCascade(reason disconnectReason) {
 	// coalescing and post-completion debounce are atomic with respect to
 	// each other.
 	i.butlerMu.Lock()
+	if i.butlerClosed {
+		i.butlerMu.Unlock()
+		return
+	}
 
 	if i.butlerInFlight {
 		if !i.butlerRerunConsumed {
@@ -120,6 +124,7 @@ func (i *Indexer) triggerCascade(reason disconnectReason) {
 	i.butlerLastCascadeAt = now
 	i.butlerRerunConsumed = false
 	gen := i.cascadeGen.Add(1)
+	i.cascadeWG.Add(1)
 	i.butlerMu.Unlock()
 
 	go i.runCascade(reason, clientCtx, gen)
@@ -155,6 +160,7 @@ func (i *Indexer) handleConnect() {
 // rerun request (with a fresh debounce check). The caller must have already
 // set butlerInFlight = true.
 func (i *Indexer) runCascade(reason disconnectReason, clientCtx model.ClientContext, gen int64) {
+	defer i.cascadeWG.Done()
 	defer func() {
 		if r := recover(); r != nil {
 			ancli.Errf("butler cascade panicked (%s): %v", reason, r)
@@ -197,6 +203,7 @@ func (i *Indexer) runCascade(reason disconnectReason, clientCtx model.ClientCont
 			}
 			i.butlerLastCascadeAt = now
 			i.butlerInFlight = true
+			i.cascadeWG.Add(1)
 			i.butlerMu.Unlock()
 			go i.runCascade(reason, clientCtx, gen)
 		} else {

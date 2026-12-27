@@ -178,6 +178,9 @@ func determineIfProceed(w io.Reader) bool {
 }
 
 func (c *command) startClassificationStation(ctx context.Context) (chan error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	errChan := make(chan error)
 	go func() {
 		err := c.store.StartClassificationStation(ctx)

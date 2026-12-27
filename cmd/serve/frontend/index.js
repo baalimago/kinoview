@@ -1366,7 +1366,8 @@ function renderSuggestionsFromPayload(payload) {
   const playBtn = document.getElementById("playBtn");
   const back10 = document.getElementById("back10");
   const fwd10 = document.getElementById("fwd10");
-  const skipIntroBtn = document.getElementById("skipIntro");
+  const skipSegmentBtn = document.getElementById("skipSegment");
+  const skipSegmentLabel = document.getElementById("skipSegmentLabel");
   const scrubber = document.getElementById("scrubber");
   const scrubFill = document.getElementById("scrubFill");
   const scrubBuffered = document.getElementById("scrubBuffered");
@@ -1382,7 +1383,6 @@ function renderSuggestionsFromPayload(payload) {
   const hero = document.getElementById("heroSection");
   const subsTrack = document.getElementById("subs");
 
-  const SKIP_INTRO_SEC = 85; // typical TV intro length
   const NUDGE_SEC = 10;
 
   const state = {
@@ -1461,6 +1461,7 @@ function renderSuggestionsFromPayload(payload) {
     video.src = "/gallery/video/" + id;
     video.load();
     updateProgress();
+    skipControl.load(id);
   }
 
   // Seek to an absolute position (seconds from the start of the media).
@@ -1479,6 +1480,44 @@ function renderSuggestionsFromPayload(payload) {
     if (!state.id) return;
     seekTo(displayTime() + delta);
   }
+
+  // ── Skippable segments ──
+  // fetchSkippableSegments answers `done(err, json)` for one
+  // GET /gallery/skippable/<itemId>; the control owns the segment state.
+  function fetchSkippableSegments(itemId, done) {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", "/gallery/skippable/" + encodeURIComponent(itemId));
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        done(new Error("GET /gallery/skippable status " + xhr.status), null);
+        return;
+      }
+      let body;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch (e) {
+        done(e, null);
+        return;
+      }
+      done(null, body);
+    };
+    xhr.onerror = () => done(new Error("GET /gallery/skippable failed"), null);
+    xhr.send();
+  }
+
+  const skipControl = window.createSkipControl({
+    button: {
+      setText: (text) => {
+        skipSegmentLabel.textContent = text;
+      },
+      setVisible: (visible) => {
+        skipSegmentBtn.style.display = visible ? "" : "none";
+      },
+    },
+    currentTime: displayTime,
+    fetchSegments: fetchSkippableSegments,
+    seekTo: (sec) => seekTo(sec),
+  });
 
   function togglePlay() {
     if (!state.id) return;
@@ -1554,6 +1593,7 @@ function renderSuggestionsFromPayload(payload) {
       state.resumeAt = 0;
     }
     updateProgress();
+    skipControl.update();
   });
   video.addEventListener("canplay", () => {
     el.classList.remove("buffering");
@@ -1575,7 +1615,9 @@ function renderSuggestionsFromPayload(payload) {
   video.addEventListener("timeupdate", () => {
     if (!state.dragging) updateProgress();
     persist();
+    skipControl.update();
   });
+  video.addEventListener("seeked", () => skipControl.update());
   video.addEventListener("progress", updateProgress);
   video.addEventListener("volumechange", () => {
     el.classList.toggle("muted", video.muted || video.volume === 0);
@@ -1592,7 +1634,7 @@ function renderSuggestionsFromPayload(payload) {
   video.addEventListener("click", togglePlay);
   back10.addEventListener("click", () => nudge(-NUDGE_SEC));
   fwd10.addEventListener("click", () => nudge(NUDGE_SEC));
-  skipIntroBtn.addEventListener("click", () => nudge(SKIP_INTRO_SEC));
+  skipSegmentBtn.addEventListener("click", () => skipControl.click());
   muteBtn.addEventListener("click", () => {
     video.muted = !video.muted;
   });

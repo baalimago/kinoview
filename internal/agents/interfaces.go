@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/baalimago/kinoview/internal/model"
+	"github.com/baalimago/kinoview/internal/series"
 )
 
 type Classifier interface {
@@ -60,6 +61,37 @@ type Concierge interface {
 	Run(ctx context.Context) (string, error)
 }
 
+// Skipper inspects the nominated candidates of the scan unit it is bound to and
+// writes one annotation set. (R6, R7)
+type Skipper interface {
+	// AnalyzeSeries runs one skipper run for the bound scan unit.
+	//  (skipper.analyzeseries.1) It returns nil only after
+	//  series_write_skippable accepted one complete annotation set; a run that
+	//  ends without an accepted write returns an error. (E2, E4, R3)
+	//  (skipper.analyzeseries.2) Exactly one model run happens per call, over the
+	//  three series tools and no other tool; that run is the only model or
+	//  network call in any skippable path. (R2, R7)
+	//  (skipper.analyzeseries.3) A model, tool or context failure returns an error
+	//  and leaves every annotation untouched. (E4, R3)
+	//  (skipper.analyzeseries.4) Every tool the run can call is bound to the same
+	//  scan unit. (E1)
+	//  (skipper.analyzeseries.5) The prompt states that a candidate proves signal
+	//  repetition and not skippability, that frames must be looked at before a
+	//  kind is written, and that a write replaces the whole scan-unit set.
+	//  (R6, E2)
+	AnalyzeSeries(ctx context.Context) error
+}
+
+// SkipperFactory binds a skipper to one scan unit. (E1)
+type SkipperFactory interface {
+	// Bind returns a skipper whose tools operate on unit alone.
+	//  (skipperfactory.bind.1) A unit with fewer than two episodes is an error.
+	//  (E1, E6)
+	//  (skipperfactory.bind.2) Two binds for different units return independent
+	//  skippers: no tool of one reaches the other's unit. (E1)
+	Bind(unit series.ScanUnit) (Skipper, error)
+}
+
 type ItemGetter interface {
 	GetItemByID(ID string) (model.Item, error)
 	GetItemByName(Name string) (model.Item, error)
@@ -73,6 +105,32 @@ type ItemLister interface {
 
 type MetadataManager interface {
 	UpdateMetadata(model.Item, string) error
+}
+
+// SkippableWriter replaces the skippable segments of the episodes of one scan
+// unit. (R3, R4, K3)
+type SkippableWriter interface {
+	// SetSkippable replaces the stored segments of every item in ids.
+	//  (skippablewriter.setskippable.1) entries holds, per item ID, the
+	//  complete segment list of that episode; an ID of ids that is missing from
+	//  entries is cleared. An entry whose ID is not in ids is refused. (R3, E2)
+	//  (skippablewriter.setskippable.2) Every entry is validated before any
+	//  change: each segment has a finite StartSec and EndSec with
+	//  0 <= StartSec < EndSec and one of the six kinds; each episode's list is
+	//  sorted by StartSec and non-overlapping, adjacent segments allowed. (K1,
+	//  K5)
+	//  (skippablewriter.setskippable.3) A refused or failed write leaves the
+	//  in-memory cache and every store file unchanged. (R3, K3)
+	//  (skippablewriter.setskippable.4) A valid write replaces the whole
+	//  scan-unit set in one call: the episodes in entries carry their new
+	//  segments and the remaining ids carry none. (E2, R3)
+	//  (skippablewriter.setskippable.5) SetSkippable is the only path that
+	//  changes stored segments: storing or re-scanning an item, with or without
+	//  an ID, preserves its segments, and segments survive a restart because
+	//  they are persisted with the item. (R4, K3)
+	//  (skippablewriter.setskippable.6) An unknown item ID is refused.
+	//  (K3)
+	SetSkippable(ids []string, entries map[string][]model.SkippableSegment) error
 }
 
 // SuggestionManager manages suggestions. Stores them for whoever wants some suggestions

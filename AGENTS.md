@@ -20,12 +20,16 @@ Flow).
 ```
 cmd/
 ├── serve/               # Monolithic web-server command: wires watcher, store, agents, HTTP mux
-│   ├── serve.go         # Flagset, Run (server lifecycle), Help/Describe, startServeRoutine
+│   ├── serve.go         # Flagset, Run (server lifecycle), Help/Describe, startServeRoutine,
+│   │                    #   startSkipperRuntime (the skipper tick loop)
 │   ├── serve_setup.go   # Setup: instantiates every subsystem via functional options,
-│   │                    #   plus the SeaweedFS supervisor and slivingdoc notebook wiring
+│   │                    #   plus the SeaweedFS supervisor and slivingdoc notebook wiring;
+│   │                    #   setupSkipper wires the skipper (series children over the seriesRunner
+│   │                    #   child seam, the factory and the tick runtime)
+│   ├── serve_skipper_test.go
 │   ├── serve_setup_test.go
 │   ├── serve_test.go
-│   └── frontend/        # //go:embed vanilla JS SPA (gallery, minigallery, troupe splash, events, SSE client)
+│   └── frontend/        # //go:embed vanilla JS SPA (gallery, minigallery, troupe splash, skip control (skippable.js), events, SSE client)
 ├── classify/            # Standalone CLI for ad-hoc item classification (debugging)
 ├── debug/               # Standalone CLI for store inspection and debugging
 ├── media/               # Standalone CLI for media listing
@@ -36,8 +40,10 @@ cmd/
 internal/
 ├── agents/              # Agent contracts + implementations (LLM-driven, all opt-in)
 │   ├── interfaces.go    # Classifier, Recommender, Butler, Concierge,
-│   │                    #   ItemGetter, ItemLister, MetadataManager, SuggestionManager,
-│   │                    #   StreamManager, SubtitleSelector, ClientContextManager, OutputSetter
+│   │                    #   Skipper, SkipperFactory, ItemGetter, ItemLister,
+│   │                    #   MetadataManager, SuggestionManager, SkippableWriter,
+│   │                    #   StreamManager, SubtitleSelector, ClientContextManager,
+│   │                    #   OutputSetter
 │   ├── item_updater.go  # Shared helper: updates item metadata with retry + rate-limit awareness
 │   ├── slivingdoc/      # The shared agent notebook: slivingdoc MCP callsign, tool globs,
 │   │                    #   NOTES prompt partial, worktree seeding, and the handler-side seam
@@ -54,28 +60,40 @@ internal/
 │   │   ├── concierge.go # clai-based agent loop, runs on fixed interval, notebook-aware
 │   │   ├── cmd.go       # Tool command registration and routing
 │   │   └── docs.go      # System prompt and tool documentation strings
+│   ├── skipper/          # Skipper: opt-in vision-capable agent, one run per scan unit over
+│   │                    #   the three series tools (find repeats → render frames → write skippable),
+│   │                    #   and the tick that feeds it one eligible scan unit at a time
+│   │   ├── skipper.go    # NewFactory, Bind, AnalyzeSeries; the clai Runner seam (E1, E2, R3)
+│   │   └── runtime.go   # Runtime: one eligible unit per tick after the persisted cursor, the
+│   │                    #   digest comparison, fingerprints first, the run timeout and the state
+│   │                    #   file of cursor and digests (E3, E4, E6)
 │   ├── troupe/          # The fixed stage: frozen grammar (grammar.go/validate.go),
 │   │                    #   STAGE.md (the human-readable grammar note), and the
 │   │                    #   resolver/tools/roles of later phases
 │   ├── perception/      # The troupe's eye: MCP stdio server + a CDP browser (chromedp)
-│   └── tools/           # Concierge tool implementations (all satisfy clai's LLMTool interface)
+│   └── tools/           # Concierge and skipper tool implementations (all satisfy clai's LLMTool interface)
 │       ├── add_suggestion.go / remove_suggestion.go / check_suggestions.go
 │       ├── client_context_getter.go / concierge_context_*.go
 │       ├── extract_subtitle.go / fetch_subtitles.go / list_subtitle_candidates.go
 │       ├── media_get_item.go / media_list.go / media_stats.go
-│       └── update_metadata.go
+│       ├── update_metadata.go
+│       ├── series_find_repeats.go    # Skipper scan tool: fingerprints the bound scan unit
+│       ├── series_render_frames.go   # Skipper eye tool: renders 480 px stills of the bound scan unit
+│       └── series_write_skippable.go # Skipper hand: replaces the bound scan unit's skippable segments in one validated call
 ├── media/               # Core media subsystem: index, store, watcher, streaming, thumbnails
 │   ├── index.go         # Indexer: central orchestrator — wires all components, owns HTTP handler
 │   ├── index_handlers.go            # Gallery HTTP endpoints
 │   ├── index_handlers_eventStream.go # SSE event stream for frontend live updates
 │   ├── index_handlers_shows.go      # Library browser: series (season → episode)
 │   │                                #   and the standalone movies beside them
+│   ├── index_handlers_skippable.go  # Stored skippable segments: GET /gallery/skippable/{id} (K2)
 │   ├── fingerprint.go   # Perceptual hashing for media deduplication
 │   ├── storage/         # JSON-file-backed persistent store
 │   │   ├── store.go     # Store: Setup, Start, Store, Snapshot, ListHandlerFunc, etc.
 │   │   ├── classification.go  # Classification queue with rate limiting (token bucket)
 │   │   ├── handlers.go  # HTTP handlers for store operations
 │   │   ├── item_updater.go    # Metadata update with debounced disk writes
+│   │   ├── skippable.go # SetSkippable: the one validated, scan-unit-wide segment writer (K1, K3)
 │   │   └── stream.go    # Video streaming with Range request support
 │   ├── watcher/         # Recursive fsnotify watcher, publishes model.Item on update channel
 │   ├── stream/          # Subtitle extraction and management (ffprobe-backed)
@@ -83,8 +101,20 @@ internal/
 │   ├── thumbnail/       # Video thumbnail generation pipeline
 │   ├── clientcontext/   # Per-session user viewing context persistence
 │   └── constants/       # Shared media constants
+├── series/              # Series identity, audio extraction, audio fingerprinting, the repeat
+│   │                    #   scanner and the frame renderer: the one show/season grouping, scan
+│   │                    #   units, params, digest, the 8 kHz mono PCM decode seam, the 4 Hz frame
+│   │                    #   timeline, the repeated interval candidates and the in-memory JPEG stills
+│   ├── group.go         # Group: shows browser grouping and scan units (R1)
+│   ├── identity.go      # Window, Episode, ScanUnit, Params, DefaultParams, NewGroup
+│   ├── digest.go        # Digest: canonical hash of a scan unit's annotation inputs
+│   ├── extract.go       # Audio seam: AudioSpan, CommandRunner, Extractor, NewExtractor
+│   ├── fingerprint.go   # Fingerprint seam: Frame, Fingerprint, Fingerprinter, NewFingerprinter
+│   ├── scan.go          # Repeat scanner: Candidate, CandidateSegment, Scanner, NewScanner
+│   └── frames.go        # Frame renderer: FrameRequest, Still, FrameRenderer, NewFrameRenderer
 ├── model/               # Domain types — free of external dependencies
 │   ├── item.go          # Item, Metadata, ShowGrouping, Suggestion
+│   ├── skippable.go     # SkippableKind, SkippableSegment (K1, K5)
 │   ├── search.go        # Ranked global search: token AND match, field weights
 │   ├── show.go          # ShowSeries, ShowSeason, ShowEpisode, ShowMovie
 │   ├── media.go         # MediaInfo, Stream (codec/language/subtitle metadata)
@@ -382,6 +412,11 @@ usual "nil result on error" everywhere else.
 - Naming: `-camelCase` for flags, with environment variable overrides where
   practical.
 - All agent components are opt-in via their own `-model` flag.
+- The skipper is opt-in via `-skipper` (default `""`, off) and runs one tick
+  per `-skipperInterval` (default 1h), each skipper run capped by `-skipperTimeout`
+  (default 60m). Without `-skipper` serve builds no factory, no runtime and
+  no goroutine, and no model call happens; the skippable read route still
+  mounts.
 - Defaults are documented in the flag help text.
 
 The shared agent notebook (slivingdoc over the standalone SeaweedFS S3 backend,

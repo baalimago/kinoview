@@ -13,6 +13,8 @@ import (
 
 	"github.com/baalimago/kinoview/internal/agents"
 	"github.com/baalimago/kinoview/internal/model"
+
+	"github.com/baalimago/go_away_boilerplate/pkg/testboil"
 )
 
 func waitUntil(t *testing.T, d time.Duration, f func() bool) {
@@ -1138,8 +1140,11 @@ func Test_AddToClassificationQueue_dedup_concurrent(t *testing.T) {
 	wg.Wait()
 
 	// Only one classification should have been admitted.
-	// Brief sleep to let the delegator+worker pick up the item.
-	time.Sleep(50 * time.Millisecond)
+	// Poll until the delegator+worker has picked up the item, so the check does
+	// not depend on a fixed sleep that host load can outrun.
+	testboil.CheckTrueWithinTimeout(t, func(t *testing.T) bool {
+		return stored.Load() >= 1
+	}, 2*time.Second, 10*time.Millisecond)
 	if n := stored.Load(); n != 1 {
 		t.Fatalf("expected exactly 1 classification admitted, got %d", n)
 	}

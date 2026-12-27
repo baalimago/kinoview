@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baalimago/go_away_boilerplate/pkg/testboil"
 	"github.com/baalimago/kinoview/internal/agents"
 	"github.com/baalimago/kinoview/internal/media/suggestions"
 	"github.com/baalimago/kinoview/internal/model"
@@ -151,43 +152,56 @@ func TestEventStream_ReassemblesFragmentedFrames(t *testing.T) {
 	if got := ctxs[len(ctxs)-1].LastPlayedName; got != "Movie B" {
 		t.Errorf("last stored context = %q, want Movie B", got)
 	}
+
+	// The disconnect cascade writes suggestions.json into the TempDir; wait
+	// for it to finish before test cleanup removes the directory (A03).
+	client.conn.Close()
+	waitForStoredSuggestion(t, idx)
+}
+
+// waitForStoredSuggestion polls until a butler cascade has written its
+// suggestion to the suggestions manager, proving the disk write is done.
+func waitForStoredSuggestion(t *testing.T, idx *Indexer) {
+	t.Helper()
+	testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
+		return len(idx.suggestions.Get()) > 0
+	}, 2*time.Second, 5*time.Millisecond)
 }
 
 func TestEventStream_SocketErrorTriggersDisconnectCascade(t *testing.T) {
 	for i := range 8 {
-		fb := &fakeButler{}
-		idx, ucm := newWSIndexer(t, fb)
-		server := httptest.NewServer(idx.Handler())
+		t.Run(fmt.Sprintf("iteration %d", i), func(t *testing.T) {
+			fb := &fakeButler{}
+			idx, ucm := newWSIndexer(t, fb)
+			server := httptest.NewServer(idx.Handler())
 
-		client := dialRawWS(t, server.URL)
-		client.writeFrame(t, true, opcodeText, clientContextEvent(t, "Movie"))
-		if !ucm.waitForAtLeast(1, 2*time.Second) {
-			t.Fatalf("iteration %d: context was not stored", i)
-		}
-
-		// A decode error must behave like a socket error: disconnect cascade
-		// fires immediately and the socket closes without the pong grace wait.
-		client.writeFrame(t, true, opcodeText, []byte("x"))
-
-		deadline := time.Now().Add(1 * time.Second)
-		for fb.callCount() == 0 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
-		}
-		if fb.callCount() == 0 {
-			t.Fatalf("iteration %d: socket receive error did not trigger a disconnect cascade promptly", i)
-		}
-
-		client.conn.SetReadDeadline(time.Now().Add(1 * time.Second))
-		buf := make([]byte, 256)
-		for {
-			_, err := client.conn.Read(buf)
-			if err != nil {
-				if ne, ok := err.(net.Error); ok && ne.Timeout() {
-					t.Fatalf("iteration %d: server did not close socket after receive error", i)
-				}
-				break
+			client := dialRawWS(t, server.URL)
+			client.writeFrame(t, true, opcodeText, clientContextEvent(t, "Movie"))
+			if !ucm.waitForAtLeast(1, 2*time.Second) {
+				t.Fatalf("iteration %d: context was not stored", i)
 			}
-		}
-		server.Close()
+
+			// A decode error must behave like a socket error: disconnect cascade
+			// fires immediately and the socket closes without the pong grace wait.
+			client.writeFrame(t, true, opcodeText, []byte("x"))
+
+			testboil.CheckTrueWithinTimeout(t, func(*testing.T) bool {
+				return fb.callCount() > 0
+			}, 1*time.Second, 5*time.Millisecond)
+			waitForStoredSuggestion(t, idx)
+
+			client.conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+			buf := make([]byte, 256)
+			for {
+				_, err := client.conn.Read(buf)
+				if err != nil {
+					if ne, ok := err.(net.Error); ok && ne.Timeout() {
+						t.Fatalf("server did not close socket after receive error")
+					}
+					break
+				}
+			}
+			server.Close()
+		})
 	}
 }

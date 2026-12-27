@@ -75,7 +75,7 @@ We do **not** adopt the Spine format or its runtimes:
 - Spine's web players render to canvas/WebGL in TypeScript; our floor is webOS
   TV 4.x (Chromium 53, ES5), which animates only `transform`/`opacity` on CSS
   divs because a weak TV cannot afford canvas repaints.
-- Spine JSON is editor-oriented and too verbose for reliable LLM authorship.
+- Spine JSON is skipper-oriented and too verbose for reliable LLM authorship.
 - Spine covers only skeletal animation: no audio, no stage/choreography, no gag
   or play sequencing, no procedural structure.
 
