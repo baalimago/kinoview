@@ -1368,6 +1368,8 @@ function renderSuggestionsFromPayload(payload) {
   const fwd10 = document.getElementById("fwd10");
   const skipSegmentBtn = document.getElementById("skipSegment");
   const skipSegmentLabel = document.getElementById("skipSegmentLabel");
+  const skipSegmentCancelBtn = document.getElementById("skipSegmentCancel");
+  const skipSegmentCancelLabel = document.getElementById("skipSegmentCancelLabel");
   const scrubber = document.getElementById("scrubber");
   const scrubFill = document.getElementById("scrubFill");
   const scrubBuffered = document.getElementById("scrubBuffered");
@@ -1514,6 +1516,14 @@ function renderSuggestionsFromPayload(payload) {
         skipSegmentBtn.style.display = visible ? "" : "none";
       },
     },
+    cancelButton: {
+      setText: (text) => {
+        skipSegmentCancelLabel.textContent = text;
+      },
+      setVisible: (visible) => {
+        skipSegmentCancelBtn.style.display = visible ? "" : "none";
+      },
+    },
     currentTime: displayTime,
     fetchSegments: fetchSkippableSegments,
     seekTo: (sec) => seekTo(sec),
@@ -1635,6 +1645,7 @@ function renderSuggestionsFromPayload(payload) {
   back10.addEventListener("click", () => nudge(-NUDGE_SEC));
   fwd10.addEventListener("click", () => nudge(NUDGE_SEC));
   skipSegmentBtn.addEventListener("click", () => skipControl.click());
+  skipSegmentCancelBtn.addEventListener("click", () => skipControl.cancel());
   muteBtn.addEventListener("click", () => {
     video.muted = !video.muted;
   });

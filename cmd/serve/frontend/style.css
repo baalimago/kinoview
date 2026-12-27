@@ -779,6 +779,7 @@ body {
 }
 .skip-intro svg { width: 15px; height: 15px; }
 .skip-intro:hover { background: var(--accent); border-color: var(--accent); }
+.skip-cancel { background: transparent; }
 
 .time-label {
   font-size: 0.82rem;
@@ -1099,6 +1100,7 @@ body {
   .ctrl-btn svg { width: 20px; height: 20px; }
   .skip-intro { padding: 0 0.5rem; font-size: 0; gap: 0; }
   .skip-intro svg { width: 17px; height: 17px; }
+  .skip-cancel { padding: 0 0.55rem; font-size: 0.72rem; }
   .time-label { font-size: 0.72rem; padding: 0 0.2rem; }
   .volume { display: none; } /* phones use hardware volume */
 }

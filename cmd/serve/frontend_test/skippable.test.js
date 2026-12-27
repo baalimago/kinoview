@@ -40,6 +40,10 @@ function makeButton() {
   };
 }
 
+function makeCancelButton() {
+  return makeButton();
+}
+
 // makeControl wires createSkipControl over a recording button, a settable
 // clock and a recording seekTo. `respond(responses)` answers by item id; a
 // missing response stays pending until the test delivers it, which is how the
@@ -49,8 +53,10 @@ function makeControl(responses) {
   var seeked = [];
   var clock = { time: 0 };
   var button = makeButton();
+  var cancelButton = makeCancelButton();
   var control = createSkipControl({
     button: button,
+    cancelButton: cancelButton,
     currentTime: function() { return clock.time; },
     fetchSegments: function(itemId, done) {
       var response = responses && responses[itemId];
@@ -65,6 +71,7 @@ function makeControl(responses) {
   return {
     control: control,
     button: button,
+    cancelButton: cancelButton,
     seeked: seeked,
     clock: clock,
     pending: pending,
@@ -166,6 +173,12 @@ test('labels (skippable.label.1, K5)', function() {
   ['recap', 'intro', 'credits', 'preview', 'bumper', 'other', '', undefined].forEach(function(kind) {
     assert.ok(skippableLabel(kind).length > 0, 'no kind yields an empty label');
   });
+  assert.strictEqual(skippable.skippableWatchLabel('intro'), 'Watch intro');
+  assert.strictEqual(skippable.skippableWatchLabel('credits'), 'Watch credits');
+  assert.strictEqual(skippable.skippableWatchLabel('other'), 'Watch');
+  assert.strictEqual(skippable.skippableWatchLabel('constructor'), 'Watch');
+  assert.strictEqual(skippable.skippableCountdownLabel('intro', 5), 'Skip intro in 5s');
+  assert.strictEqual(skippable.skippableCountdownLabel('recap', 1), 'Skip recap in 1s');
 });
 
 test('update shows and hides (skipcontrol.update.1, K4, R5)', function() {
@@ -175,26 +188,134 @@ test('update shows and hides (skipcontrol.update.1, K4, R5)', function() {
   h.clock.time = 11;
   h.control.update();
   assert.strictEqual(h.button.visible, false, 'hidden before the segment');
+  assert.strictEqual(h.cancelButton.visible, false, 'the watch button is hidden before the segment');
 
   h.clock.time = 12;
   h.control.update();
   assert.strictEqual(h.button.visible, true, 'visible at the segment start');
-  assert.strictEqual(h.button.text, 'Skip intro', 'labelled by the segment kind');
+  assert.strictEqual(h.button.text, 'Skip intro in 5s', 'labelled by the segment kind with the countdown');
+  assert.strictEqual(h.cancelButton.visible, true, 'the watch button appears with the countdown');
+  assert.strictEqual(h.cancelButton.text, 'Watch intro', 'the watch button names the kind');
 
   h.clock.time = 90;
   h.control.update();
   assert.strictEqual(h.button.visible, false, 'hidden again after the segment');
+  assert.strictEqual(h.cancelButton.visible, false, 'the watch button hides after the segment');
 });
 
-test('update never seeks (skipcontrol.update.2, R5)', function() {
+test('countdown ticks while playing (skipcontrol.auto.1)', function() {
   var h = makeControl({ a: segmentsResponse([{ startSec: 12, endSec: 74, kind: 'intro' }]) });
   h.control.load('a');
 
-  [11, 12, 12.001, 73.9, 74, 90, NaN, -1].forEach(function(time) {
-    h.clock.time = time;
-    h.control.update();
+  h.clock.time = 12;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip intro in 5s');
+  h.clock.time = 13;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip intro in 4s');
+  h.clock.time = 14.5;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip intro in 3s');
+  h.clock.time = 16.9;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip intro in 1s');
+  assert.deepStrictEqual(h.seeked, [], 'the countdown never seeks before it reaches zero');
+  h.clock.time = 16.999;
+  h.control.update();
+  assert.deepStrictEqual(h.seeked, [], 'calls at the same media time do not advance it');
+});
+
+test('auto-seeks after five seconds once (skipcontrol.auto.2)', function() {
+  var h = makeControl({ a: segmentsResponse([{ startSec: 12, endSec: 74, kind: 'intro' }]) });
+  h.control.load('a');
+
+  h.clock.time = 12;
+  h.control.update();
+  h.clock.time = 17;
+  h.control.update();
+  assert.deepStrictEqual(h.seeked, [74], 'five seconds of media time skips to the segment end');
+  assert.strictEqual(h.button.text, 'Skip intro', 'the countdown label drops after the skip');
+  assert.strictEqual(h.cancelButton.visible, false, 'the watch button hides after the skip');
+
+  h.clock.time = 20;
+  h.control.update();
+  assert.deepStrictEqual(h.seeked, [74], 'rewinding into the segment does not skip it again');
+});
+
+test('cancel keeps the intro (skipcontrol.cancel.1)', function() {
+  var h = makeControl({ a: segmentsResponse([{ startSec: 12, endSec: 74, kind: 'intro' }]) });
+  h.control.load('a');
+
+  h.clock.time = 12;
+  h.control.update();
+  h.control.cancel();
+  assert.deepStrictEqual(h.seeked, [], 'cancelling never seeks');
+  assert.strictEqual(h.button.text, 'Skip intro', 'the manual skip button stays');
+  assert.strictEqual(h.cancelButton.visible, false, 'the watch button hides after cancelling');
+
+  h.clock.time = 60;
+  h.control.update();
+  assert.deepStrictEqual(h.seeked, [], 'a cancelled segment never auto-skips');
+
+  h.control.click();
+  assert.deepStrictEqual(h.seeked, [74], 'the viewer can still skip manually');
+});
+
+test('cancel without a live countdown is a no-op (skipcontrol.cancel.2)', function() {
+  var h = makeControl({ a: segmentsResponse([{ startSec: 12, endSec: 74, kind: 'intro' }]) });
+  h.control.load('a');
+  h.control.cancel();
+  assert.deepStrictEqual(h.seeked, [], 'cancelling before the segment seeks nothing');
+
+  h.clock.time = 20;
+  h.control.update();
+  h.control.cancel();
+  h.control.cancel();
+  h.clock.time = 60;
+  h.control.update();
+  assert.deepStrictEqual(h.seeked, [], 'a double cancel stays cancelled');
+});
+
+test('backward seek restarts the countdown (skipcontrol.auto.3)', function() {
+  var h = makeControl({ a: segmentsResponse([{ startSec: 12, endSec: 74, kind: 'credits' }]) });
+  h.control.load('a');
+
+  h.clock.time = 20;
+  h.control.update();
+  h.clock.time = 24;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip credits in 1s');
+
+  h.clock.time = 15;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip credits in 5s', 'a rewind inside the segment resets the countdown');
+  h.clock.time = 19;
+  h.control.update();
+  assert.deepStrictEqual(h.seeked, [], 'four seconds after the rewind is not enough');
+  h.clock.time = 20;
+  h.control.update();
+  assert.deepStrictEqual(h.seeked, [74], 'five seconds after the rewind skips');
+});
+
+test('each segment has its own countdown (skipcontrol.auto.4)', function() {
+  var h = makeControl({
+    a: segmentsResponse([
+      { startSec: 12, endSec: 20, kind: 'recap' },
+      { startSec: 20, endSec: 74, kind: 'intro' }
+    ])
   });
-  assert.deepStrictEqual(h.seeked, [], 'walking a segment never seeks');
+  h.control.load('a');
+
+  h.clock.time = 12;
+  h.control.update();
+  h.clock.time = 15;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip recap in 2s');
+
+  h.clock.time = 20;
+  h.control.update();
+  assert.strictEqual(h.button.text, 'Skip intro in 5s', 'the next segment starts its own countdown');
+  assert.deepStrictEqual(h.seeked, [], 'leaving the first segment never seeks');
 });
 
 test('click seeks to the end (skipcontrol.click.1, skipcontrol.click.2, R5)', function() {
@@ -239,9 +360,11 @@ test('load clears and hides (skipcontrol.load.1, K6)', function() {
   live.clock.time = 20;
   live.control.update();
   assert.strictEqual(live.button.visible, true, 'the first item shows its segment');
+  live.control.cancel();
 
   live.control.load('b');
   assert.strictEqual(live.button.visible, false, 'loading an item hides the button at once');
+  assert.strictEqual(live.cancelButton.visible, false, 'loading an item hides the watch button at once');
   live.control.update();
   assert.strictEqual(live.button.visible, false, 'the previous segments are dropped');
   assert.strictEqual(live.pending.length, 1, 'the new item request is in flight');
@@ -249,6 +372,12 @@ test('load clears and hides (skipcontrol.load.1, K6)', function() {
   live.control.update();
   assert.strictEqual(live.button.visible, false, 'an item with no segments stays hidden');
   assert.deepStrictEqual(live.seeked, [], 'the load path never seeks');
+
+  live.control.load('a');
+  live.deliver('a', 200, JSON.stringify({ segments: [{ startSec: 12, endSec: 74, kind: 'intro' }] }));
+  live.clock.time = 20;
+  live.control.update();
+  assert.strictEqual(live.button.text, 'Skip intro in 5s', 'a reload re-arms a cancelled segment');
 });
 
 test('late response ignored (skipcontrol.load.1, K6)', function() {
@@ -259,13 +388,13 @@ test('late response ignored (skipcontrol.load.1, K6)', function() {
   h.deliver('b', 200, JSON.stringify({ segments: [{ startSec: 100, endSec: 200, kind: 'credits' }] }));
   h.clock.time = 150;
   h.control.update();
-  assert.strictEqual(h.button.text, 'Skip credits', "b's segments win");
+  assert.strictEqual(h.button.text, 'Skip credits in 5s', "b's segments win");
 
   h.deliver('a', 200, JSON.stringify({ segments: [{ startSec: 12, endSec: 74, kind: 'intro' }] }));
   h.clock.time = 150;
   h.control.update();
   assert.strictEqual(h.button.visible, true, 'a late response for a is ignored');
-  assert.strictEqual(h.button.text, 'Skip credits', "a's segments did not replace b's");
+  assert.strictEqual(h.button.text, 'Skip credits in 5s', "a's segments did not replace b's");
 
   h.clock.time = 20;
   h.control.update();
@@ -317,12 +446,13 @@ test('wiring is one line each (skipcontrol.create.1, skipcontrol.load.1, skipcon
   });
   assert.deepStrictEqual(
     entryPoints.slice().sort(),
-    ['click', 'load', 'update'],
-    'load, update and click are the only entry points the player calls'
+    ['cancel', 'click', 'load', 'update'],
+    'load, update, click and cancel are the only entry points the player calls'
   );
   assert.strictEqual(index.split('skipControl.load(id)').length - 1, 1, 'one load on item load');
   assert.strictEqual(index.split('skipControl.update()').length - 1, 3, 'update on loadedmetadata, timeupdate and seeked');
   assert.strictEqual(index.split('skipControl.click()').length - 1, 1, 'one click on the button');
+  assert.strictEqual(index.split('skipControl.cancel()').length - 1, 1, 'one cancel on the watch button');
 
   assert.ok(
     listenerBody(index, 'loadedmetadata').indexOf('skipControl.update();') >= 0,
@@ -344,6 +474,8 @@ test('wiring is one line each (skipcontrol.create.1, skipcontrol.load.1, skipcon
   assert.strictEqual(index.indexOf('SKIP_INTRO_SEC'), -1, 'the hardcoded 85 s nudge is gone');
   assert.strictEqual(index.indexOf('skipSegmentBtn.addEventListener("click", () => skipControl.click());') > 0, true,
     'the skip button click is the control click');
+  assert.strictEqual(index.indexOf('skipSegmentCancelBtn.addEventListener("click", () => skipControl.cancel());') > 0, true,
+    'the watch button click is the control cancel');
   var seekPaths = index.match(/seekTo\(/g) || [];
   assert.strictEqual(seekPaths.length > 0, true, 'the player still owns seekTo');
   assert.strictEqual(/skipSegment[^;]*seekTo\(/.test(index), false, 'no second seek path for the skip button');
@@ -352,8 +484,11 @@ test('wiring is one line each (skipcontrol.create.1, skipcontrol.load.1, skipcon
   assert.strictEqual(/id="skipIntro"/.test(html), false, '#skipIntro is gone');
   assert.strictEqual(/id="skipSegment"/.test(html), true, '#skipSegment is the button');
   assert.strictEqual(/id="skipSegmentLabel"/.test(html), true, '#skipSegment carries a label span');
+  assert.strictEqual(/id="skipSegmentCancel"/.test(html), true, '#skipSegmentCancel is the watch button');
+  assert.strictEqual(/id="skipSegmentCancelLabel"/.test(html), true, '#skipSegmentCancel carries a label span');
   assert.strictEqual(/<script src="skippable.js" defer><\/script>/.test(html), true, 'skippable.js is loaded');
   assert.strictEqual(/id="skipSegment"[^>]*style="display: none"/.test(html), true, 'the button starts hidden');
+  assert.strictEqual(/id="skipSegmentCancel"[^>]*style="display: none"/.test(html), true, 'the watch button starts hidden');
   assert.ok(html.indexOf('skippable.js') < html.indexOf('index.js'), 'skippable.js loads before index.js');
 
   // createSkipControl touches no window, document or player global: the whole
@@ -363,10 +498,12 @@ test('wiring is one line each (skipcontrol.create.1, skipcontrol.load.1, skipcon
   vm.runInContext(source, bare);
   assert.strictEqual(typeof bare.createSkipControl, 'function', 'skippable.js defines createSkipControl');
   var button = makeButton();
+  var cancelButton = makeCancelButton();
   var seeks = [];
   var time = 20;
   var control = bare.createSkipControl({
     button: button,
+    cancelButton: cancelButton,
     currentTime: function() { return time; },
     fetchSegments: function(itemId, done) {
       done(null, { segments: [{ startSec: 12, endSec: 74, kind: 'recap' }] });
@@ -376,7 +513,9 @@ test('wiring is one line each (skipcontrol.create.1, skipcontrol.load.1, skipcon
   control.load('a');
   control.update();
   assert.strictEqual(button.visible, true, 'the control drives its deps with no globals');
-  assert.strictEqual(button.text, 'Skip recap');
+  assert.strictEqual(button.text, 'Skip recap in 5s');
+  assert.strictEqual(cancelButton.visible, true, 'the watch button appears with no globals');
+  assert.strictEqual(cancelButton.text, 'Watch recap');
   control.click();
   assert.deepStrictEqual(seeks, [74]);
   assert.strictEqual(typeof bare.window, 'undefined', 'no window was created');
