@@ -209,16 +209,17 @@ func (s *store) VideoHandlerFunc() http.HandlerFunc {
 			return
 		}
 
-		// For MKV files: always transcode on seek (?t= present), but only
-		// transcode on initial load for non-SmartTV (raw MKV may play natively
-		// on SmartTV but seeking requires the transcode path).
-		if strings.HasSuffix(strings.ToLower(item.Name), ".mkv") {
-			if !strings.Contains(r.UserAgent(), "SmartTV") || r.URL.Query().Get("t") != "" {
-				streamMkvToMp4(w, r, pathToMedia)
+		// For MKV files: SmartTV can play the raw container when the audio codec
+		// is supported; otherwise serve the cached offline remux. Other clients,
+		// and SmartTV seeks (?t=), use the live transcode path.
+		if isMKV(item) {
+			smartTV := strings.Contains(r.UserAgent(), "SmartTV")
+			if smartTV && s.smartTVNeedsRemux(item) {
+				s.serveTVRemux(w, r, item)
 				return
 			}
-			if s.smartTVNeedsRemux(item) {
-				streamMkvRemuxToMp4(w, r, pathToMedia)
+			if !smartTV || r.URL.Query().Get("t") != "" {
+				streamMkvToMp4(w, r, pathToMedia)
 				return
 			}
 		}
@@ -226,6 +227,29 @@ func (s *store) VideoHandlerFunc() http.HandlerFunc {
 		modTime := info.ModTime()
 		http.ServeContent(w, r, item.Name, modTime, file)
 	}
+}
+
+func (s *store) serveTVRemux(w http.ResponseWriter, r *http.Request, item model.Item) {
+	remuxPath, err := s.ensureTVRemux(r.Context(), item)
+	if err != nil {
+		ancli.Errf("prepare SmartTV stream for %v: %v", item.Name, err)
+		http.Error(w, "failed to prepare video stream", http.StatusInternalServerError)
+		return
+	}
+	file, err := os.Open(remuxPath)
+	if err != nil {
+		ancli.Errf("open SmartTV stream for %v: %v", item.Name, err)
+		http.Error(w, "video stream not found", http.StatusInternalServerError)
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		http.Error(w, "video stream not found", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", item.MIMEType)
+	http.ServeContent(w, r, item.Name, info.ModTime(), file)
 }
 
 // smartTVNeedsRemux reports whether the item has an audio stream a SmartTV

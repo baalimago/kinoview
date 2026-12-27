@@ -24,15 +24,18 @@ type butler struct {
 	llm      text.FullResponse
 	subs     agents.StreamManager
 	selector agents.SubtitleSelector
+	clock    func() time.Time
 }
 
 // SuggestionFingerprintVersion is bumped whenever the picker system prompt,
 // the response schema, or butlerItemView changes. Phase 2 (index), Phase 4
-// (payload diet) and the suggestion-view upgrade (showName) each bumped it.
-const SuggestionFingerprintVersion = 4
+// (payload diet), the suggestion-view upgrade (showName) and the
+// cache-friendly prompt order + current-time context each bumped it.
+const SuggestionFingerprintVersion = 5
 
 const pickerSystemPrompt = `You are a media Butler. Your goal is to anticipate what the user wants to watch next.
-You will be given the user's context (viewing history, time of day etc) and a list of available media.
+You will be given the user's context (viewing history, current time, weekday etc) and a list of available media.
+The context carries the current time and weekday; answer directly from the provided list without calling tools.
 Analyze the patterns and suggest suitable items from the library.
 
 Do not suggest items that are clearly not in the provided media list.
@@ -91,6 +94,8 @@ type butlerItemView struct {
 
 // butlerContextView is the subset of ClientContext the butler receives.
 type butlerContextView struct {
+	CurrentTime    string         `json:"currentTime"`
+	Weekday        string         `json:"weekday"`
 	LastPlayedName string         `json:"lastPlayedName"`
 	ViewingHistory []viewMetadata `json:"viewingHistory"`
 }
@@ -134,9 +139,11 @@ func (b *butler) Setup(ctx context.Context) error {
 // PrepSuggestions implementation
 func (b *butler) PrepSuggestions(ctx context.Context, clientCtx model.ClientContext, items []model.Item) ([]model.Suggestion, error) {
 	itemsStr := formatItems(items)
-	contextStr := formatContext(clientCtx)
+	contextStr := formatContext(clientCtx, b.now())
 
-	userMessage := fmt.Sprintf("Context:\n%s\n\nAvailable Media:\n%s", contextStr, itemsStr)
+	// Stable catalog first so the provider prefix cache covers it; the
+	// volatile context tail changes every call.
+	userMessage := fmt.Sprintf("Available Media:\n%s\n\nContext:\n%s", itemsStr, contextStr)
 
 	chat := models.Chat{
 		Messages: []models.Message{
@@ -252,8 +259,17 @@ func formatItems(items []model.Item) string {
 	return string(b)
 }
 
-func formatContext(c model.ClientContext) string {
+func (b *butler) now() time.Time {
+	if b.clock != nil {
+		return b.clock()
+	}
+	return time.Now()
+}
+
+func formatContext(c model.ClientContext, now time.Time) string {
 	ctxView := butlerContextView{
+		CurrentTime:    now.Format(time.RFC3339),
+		Weekday:        now.Weekday().String(),
 		LastPlayedName: c.LastPlayedName,
 		ViewingHistory: make([]viewMetadata, len(c.ViewingHistory)),
 	}

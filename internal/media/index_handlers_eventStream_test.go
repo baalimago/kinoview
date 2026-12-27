@@ -1,7 +1,6 @@
 package media
 
 import (
-	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -37,9 +36,9 @@ func TestHeartbeatLoop_DisconnectOnErrChan(t *testing.T) {
 	ts := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
 		defer ws.Close()
 		pongCh := make(chan struct{})
-		errCh := make(chan error, 1)
-		errCh <- net.ErrClosed
-		idx.heartbeatLoop(ws, pongCh, errCh)
+		done := make(chan struct{})
+		close(done)
+		idx.heartbeatLoop(ws, pongCh, done)
 	}))
 	defer ts.Close()
 
@@ -62,8 +61,8 @@ func TestHeartbeatLoop_PongTimeoutTriggersDisconnect(t *testing.T) {
 		defer close(serverDone)
 		defer ws.Close()
 		pongCh := make(chan struct{})
-		errCh := make(chan error, 1)
-		idx.heartbeatLoop(ws, pongCh, errCh)
+		done := make(chan struct{})
+		idx.heartbeatLoop(ws, pongCh, done)
 	}))
 	defer ts.Close()
 
@@ -93,11 +92,11 @@ func TestHeartbeatLoop_PongKeepsAliveThenErrExits(t *testing.T) {
 		defer close(serverDone)
 		defer ws.Close()
 		pongCh := make(chan struct{}, 10)
-		errCh := make(chan error, 1)
+		done := make(chan struct{})
 
 		go func() {
 			// Provide pong shortly after each expected ping.
-			// Then send an error to stop the loop.
+			// Then signal the socket closed to stop the loop.
 			tk := time.NewTicker(idx.heartbeatInterval)
 			defer tk.Stop()
 			for range 2 {
@@ -105,10 +104,10 @@ func TestHeartbeatLoop_PongKeepsAliveThenErrExits(t *testing.T) {
 				time.Sleep(2 * time.Millisecond)
 				pongCh <- struct{}{}
 			}
-			errCh <- net.ErrClosed
+			close(done)
 		}()
 
-		idx.heartbeatLoop(ws, pongCh, errCh)
+		idx.heartbeatLoop(ws, pongCh, done)
 	}))
 	defer ts.Close()
 

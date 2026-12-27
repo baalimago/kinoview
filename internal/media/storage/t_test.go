@@ -113,7 +113,10 @@ func (m *mockSubtitleManager) Find(item model.Item) (model.MediaInfo, error) {
 
 func newTestStore(t *testing.T) *store {
 	t.Helper()
-	s := NewStore(WithStorePath(t.TempDir()))
+	s := NewStore(
+		WithStorePath(t.TempDir()),
+		WithTranscodeCacheDir(t.TempDir()),
+	)
 	s.classifier = &mockClassifier{
 		SetupFunc: func(ctx context.Context) error { return nil },
 		ClassifyFunc: func(ctx context.Context, i model.Item) (model.Item, error) {

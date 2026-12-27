@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"time"
 
@@ -33,20 +34,21 @@ func (i *Indexer) handleWebsocketConnection(ws *websocket.Conn) {
 	defer i.unsubscribeSuggestions(suggestionsCh)
 
 	pongChan := make(chan struct{})
-	// Buffer errChan to update state if socket dies
-	errChan := make(chan error, 1)
+	// done is closed once the socket read loop ends; every goroutine observes
+	// the same broadcast instead of racing for a buffered error value.
+	done := make(chan struct{})
 
-	go i.readLoop(ws, pongChan, errChan)
-	go i.broadcastToClient(ws, suggestionsCh, errChan)
-	i.heartbeatLoop(ws, pongChan, errChan)
+	go i.readLoop(ws, pongChan, done)
+	go i.broadcastToClient(ws, suggestionsCh, done)
+	i.heartbeatLoop(ws, pongChan, done)
 }
 
 // broadcastToClient listens for server→client events and writes them to the
-// websocket. Returns when the error channel signals or suggestions channel closes.
-func (i *Indexer) broadcastToClient(ws *websocket.Conn, suggestionsCh <-chan model.SuggestionsPayload, errChan <-chan error) {
+// websocket. Returns when the read loop ends or suggestions channel closes.
+func (i *Indexer) broadcastToClient(ws *websocket.Conn, suggestionsCh <-chan model.SuggestionsPayload, done <-chan struct{}) {
 	for {
 		select {
-		case <-errChan:
+		case <-done:
 			return
 		case payload, ok := <-suggestionsCh:
 			if !ok {
@@ -68,17 +70,21 @@ func (i *Indexer) broadcastToClient(ws *websocket.Conn, suggestionsCh <-chan mod
 	}
 }
 
-func (i *Indexer) readLoop(ws *websocket.Conn, pongChan chan<- struct{}, errChan chan<- error) {
+// readLoop decodes a stream of JSON events from ws. A json.Decoder reading
+// from the websocket connection reassembles fragmented messages across
+// continuation frames, which websocket.JSON.Receive does not.
+func (i *Indexer) readLoop(ws *websocket.Conn, pongChan chan<- struct{}, done chan<- struct{}) {
+	defer close(done)
+	dec := json.NewDecoder(ws)
 	for {
 		var rawEvent struct {
 			Type    model.EventType `json:"type"`
 			Payload json.RawMessage `json:"payload"`
 		}
-		if err := websocket.JSON.Receive(ws, &rawEvent); err != nil {
-			if err != io.EOF {
+		if err := dec.Decode(&rawEvent); err != nil {
+			if !errors.Is(err, io.EOF) {
 				ancli.Warnf("websocket receive error: %v", err)
 			}
-			errChan <- err
 			return
 		}
 
@@ -115,7 +121,7 @@ func (i *Indexer) handleIncomingEvent(eventType model.EventType, payload json.Ra
 //
 // Timings are intentionally configurable (via Indexer fields) to make this
 // routine testable without slow sleeps.
-func (i *Indexer) heartbeatLoop(ws *websocket.Conn, pongChan <-chan struct{}, errChan <-chan error) {
+func (i *Indexer) heartbeatLoop(ws *websocket.Conn, pongChan <-chan struct{}, done <-chan struct{}) {
 	interval := i.heartbeatInterval
 	if interval <= 0 {
 		interval = defaultHeartbeatInterval
@@ -130,7 +136,7 @@ func (i *Indexer) heartbeatLoop(ws *websocket.Conn, pongChan <-chan struct{}, er
 
 	for {
 		select {
-		case <-errChan:
+		case <-done:
 			i.handleDisconnect(reasonSocketError)
 			return
 		case <-ticker.C:
@@ -140,7 +146,8 @@ func (i *Indexer) heartbeatLoop(ws *websocket.Conn, pongChan <-chan struct{}, er
 				return
 			}
 
-			if !i.waitForPong(pongChan, errChan, pongTimeout) {
+			pong := i.waitForPong(pongChan, done, pongTimeout)
+			if pong == pongTimedOut {
 				ancli.Warnf("client health check timed out")
 				// Grace period for pong timeout: the client may have
 				// been backgrounded. Wait and see if it recovers.
@@ -149,13 +156,17 @@ func (i *Indexer) heartbeatLoop(ws *websocket.Conn, pongChan <-chan struct{}, er
 					case <-pongChan:
 						ancli.Noticef("client recovered during pong grace period")
 						continue
-					case <-errChan:
+					case <-done:
 						i.handleDisconnect(reasonSocketError)
 						return
 					case <-time.After(i.pongGrace):
 					}
 				}
 				i.handleDisconnect(reasonPongTimeout)
+				return
+			}
+			if pong == pongSocketClosed {
+				i.handleDisconnect(reasonSocketError)
 				return
 			}
 		}
@@ -181,17 +192,24 @@ func (i *Indexer) sendHealthPing(ws *websocket.Conn) error {
 	return websocket.JSON.Send(ws, ping)
 }
 
-func (i *Indexer) waitForPong(pongChan <-chan struct{}, errChan <-chan error, timeout time.Duration) bool {
+type pongResult int
+
+const (
+	pongReceived pongResult = iota
+	pongTimedOut
+	pongSocketClosed
+)
+
+func (i *Indexer) waitForPong(pongChan <-chan struct{}, done <-chan struct{}, timeout time.Duration) pongResult {
 	if timeout <= 0 {
 		timeout = defaultPongTimeout
 	}
 	select {
 	case <-pongChan:
-		return true
+		return pongReceived
 	case <-time.After(timeout):
-		ancli.Warnf("client health check timed out")
-		return false
-	case <-errChan:
-		return false
+		return pongTimedOut
+	case <-done:
+		return pongSocketClosed
 	}
 }

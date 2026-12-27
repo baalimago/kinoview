@@ -23,10 +23,12 @@ import (
 )
 
 type store struct {
-	storePath       string
-	cacheMu         *sync.RWMutex
-	cache           map[string]model.Item
-	subtitleManager agents.StreamManager
+	storePath         string
+	cacheMu           *sync.RWMutex
+	cache             map[string]model.Item
+	subtitleManager   agents.StreamManager
+	transcodeCacheDir string
+	transcodeMu       sync.Mutex
 
 	classifier               agents.Classifier
 	classifierMu             sync.RWMutex
@@ -212,6 +214,11 @@ func NewStore(opts ...StoreOption) *store {
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.transcodeCacheDir == "" {
+		if cacheDir, err := os.UserCacheDir(); err == nil {
+			s.transcodeCacheDir = path.Join(cacheDir, "kinoview", "transcodes")
+		}
+	}
 
 	return s
 }
@@ -350,6 +357,9 @@ func (s *store) Start(ctx context.Context) {
 	})
 	s.wg.Go(func() {
 		s.requeueLoop(ctx, requeueRetryInterval)
+	})
+	s.wg.Go(func() {
+		s.prepareTVRemuxes(ctx)
 	})
 }
 

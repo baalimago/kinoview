@@ -87,6 +87,7 @@ func (c *command) Setup(ctx context.Context) error {
 	////////////
 	store := storage.NewStore(
 		storage.WithStorePath(storePath),
+		storage.WithTranscodeCacheDir(path.Join(*c.cacheDir, "transcodes")),
 		storage.WithSubtitlesManager(subsManager),
 		storage.WithClassificationWorkers(*c.classificationWorkers),
 		storage.WithClassificationRate(*c.classificationRate),

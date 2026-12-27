@@ -1646,7 +1646,8 @@ func TestButlerContextView_ExcludesSessionIdentity(t *testing.T) {
 		},
 	}
 
-	payload := formatContext(c)
+	now := time.Date(2026, 12, 27, 9, 47, 26, 0, time.UTC)
+	payload := formatContext(c, now)
 	if strings.Contains(payload, "session-123") {
 		t.Error("Context payload must not contain SessionID")
 	}
@@ -1662,6 +1663,12 @@ func TestButlerContextView_ExcludesSessionIdentity(t *testing.T) {
 	if !strings.Contains(payload, "Episode 1") {
 		t.Error("Context payload must contain ViewingHistory")
 	}
+	if !strings.Contains(payload, `"currentTime":"2026-12-27T09:47:26Z"`) {
+		t.Errorf("Context payload must contain RFC3339 currentTime, got: %s", payload)
+	}
+	if !strings.Contains(payload, `"weekday":"Sunday"`) {
+		t.Errorf("Context payload must contain weekday, got: %s", payload)
+	}
 }
 
 func TestFormatContext_NoIndentation(t *testing.T) {
@@ -1671,9 +1678,54 @@ func TestFormatContext_NoIndentation(t *testing.T) {
 			{Name: "Ep1", ViewedAt: time.Now(), PlayedForSec: "300"},
 		},
 	}
-	payload := formatContext(c)
+	payload := formatContext(c, time.Now())
 	if strings.Contains(payload, "  ") {
 		t.Error("Context payload must not be indented")
+	}
+}
+
+func TestPrepSuggestions_CatalogPrecedesContextForPromptCache(t *testing.T) {
+	ctx := context.Background()
+	items := []model.Item{
+		{Name: "a.mp4", Path: "/a.mp4"},
+		{Name: "b.mp4", Path: "/b.mp4"},
+	}
+	fixed := time.Date(2026, 12, 27, 9, 47, 26, 0, time.UTC)
+
+	run := func(clientCtx model.ClientContext) string {
+		var captured string
+		mockLLM := &MockFullResponse{
+			QueryFunc: func(ctx context.Context, chat models.Chat) (models.Chat, error) {
+				captured = chat.Messages[1].Content
+				return models.Chat{
+					Messages: []models.Message{{Role: "assistant", Content: `[{"index":0,"description":"a","motivation":"m"}]`}},
+				}, nil
+			},
+		}
+		b := &butler{llm: mockLLM, clock: func() time.Time { return fixed }}
+		if _, err := b.PrepSuggestions(ctx, clientCtx, items); err != nil {
+			t.Fatalf("PrepSuggestions failed: %v", err)
+		}
+		return captured
+	}
+
+	first := run(model.ClientContext{LastPlayedName: "a.mp4"})
+	second := run(model.ClientContext{LastPlayedName: "b.mp4"})
+
+	const sep = "\n\nContext:\n"
+	if !strings.HasPrefix(first, "Available Media:\n") {
+		t.Fatalf("user message must start with the stable catalog, got: %q", first[:min(len(first), 40)])
+	}
+	firstIdx := strings.Index(first, sep)
+	before, _, ok := strings.Cut(second, sep)
+	if firstIdx < 0 || !ok {
+		t.Fatal("user message must contain the Context separator after the catalog")
+	}
+	if first[:firstIdx] != before {
+		t.Error("catalog prefix must be identical across contexts so the provider can cache it")
+	}
+	if !strings.Contains(first[firstIdx:], `"currentTime":"2026-12-27T09:47:26Z"`) {
+		t.Error("context tail must contain the current time")
 	}
 }
 

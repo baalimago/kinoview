@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -565,39 +567,6 @@ func Test_store_VideoHandlerFunc(t *testing.T) {
 		}
 	})
 
-	t.Run("smartTV with DTS audio gets remuxed mp4", func(t *testing.T) {
-		if _, err := exec.LookPath("ffmpeg"); err != nil {
-			t.Skip("ffmpeg binary not found")
-		}
-		s := newTestStore(t)
-		s.subtitleManager = &mockSubtitleManager{shouldReturn: model.MediaInfo{
-			Streams: []model.Stream{
-				{Index: 0, CodecType: "video", CodecName: "h264"},
-				{Index: 1, CodecType: "audio", CodecName: "dts"},
-			},
-		}}
-		s.cache = map[string]model.Item{
-			"hunt": {
-				ID:       "hunt",
-				Name:     "Hunt.for.the.Wilderpeople.mkv",
-				Path:     "mock/Jellyfish_1080_3s.mkv",
-				MIMEType: "video/webm",
-			},
-		}
-		req := mockHTTPRequest(http.MethodGet, "/video/hunt", nil)
-		req.SetPathValue("id", "hunt")
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Web0S; Linux/SmartTV)")
-		rec := newMockResponseWriter()
-		s.VideoHandlerFunc().ServeHTTP(rec, req)
-
-		if got := rec.Header().Get("Content-Type"); got != "video/mp4" {
-			t.Fatalf("Content-Type = %q, want video/mp4", got)
-		}
-		if len(rec.buffer) < 12 || string(rec.buffer[4:8]) != "ftyp" {
-			t.Fatalf("response is not an mp4 stream")
-		}
-	})
-
 	t.Run("smartTV with AAC audio gets raw mkv", func(t *testing.T) {
 		s := newTestStore(t)
 		s.subtitleManager = &mockSubtitleManager{shouldReturn: model.MediaInfo{
@@ -628,6 +597,104 @@ func Test_store_VideoHandlerFunc(t *testing.T) {
 			t.Fatalf("raw response body length = %d, want 4", len(rec.buffer))
 		}
 	})
+}
+
+func make51MKV(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg binary not found")
+	}
+	out := filepath.Join(t.TempDir(), "source.mkv")
+	cmd := exec.Command(
+		"ffmpeg",
+		"-y", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc=duration=0.2:size=160x90:rate=10",
+		"-f", "lavfi", "-i", "aevalsrc=0.1|0.2|0.3|0.4|0.5|0.6:s=48000:d=0.2",
+		"-channel_layout", "5.1",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:a", "ac3", "-ac", "6", "-b:a", "384k",
+		"-shortest", out,
+	)
+	if data, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("create 5.1 fixture: %v: %s", err, data)
+	}
+	return out
+}
+
+func Test_store_VideoHandlerFunc_smartTVRemux(t *testing.T) {
+	source := make51MKV(t)
+	cacheDir := t.TempDir()
+	s := NewStore(
+		WithStorePath(t.TempDir()),
+		WithTranscodeCacheDir(cacheDir),
+	)
+	s.subtitleManager = &mockSubtitleManager{shouldReturn: model.MediaInfo{
+		Streams: []model.Stream{
+			{Index: 0, CodecType: "video", CodecName: "h264"},
+			{Index: 1, CodecType: "audio", CodecName: "dts", Channels: 6},
+		},
+	}}
+	s.cache = map[string]model.Item{
+		"hunt": {
+			ID:       "hunt",
+			Name:     "Hunt.for.the.Wilderpeople.mkv",
+			Path:     source,
+			MIMEType: "video/x-matroska",
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/video/hunt", nil)
+	req.SetPathValue("id", "hunt")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Web0S; Linux/SmartTV)")
+	rec := httptest.NewRecorder()
+	s.VideoHandlerFunc().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "video/x-matroska" {
+		t.Fatalf("Content-Type = %q, want video/x-matroska", got)
+	}
+	if !bytes.HasPrefix(rec.Body.Bytes(), []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+		t.Fatalf("response is not a Matroska stream")
+	}
+
+	cached := filepath.Join(cacheDir, "hunt.mkv")
+	probe, err := exec.Command("ffprobe", "-v", "error",
+		"-show_entries", "stream=codec_type,codec_name,channels",
+		"-of", "compact", cached).CombinedOutput()
+	if err != nil {
+		t.Fatalf("probe cached remux: %v: %s", err, probe)
+	}
+	if !strings.Contains(string(probe), "codec_name=aac") || !strings.Contains(string(probe), "channels=2") {
+		t.Fatalf("cached audio is not stereo AAC: %s", probe)
+	}
+	if !strings.Contains(string(probe), "codec_name=h264") {
+		t.Fatalf("cached video is missing: %s", probe)
+	}
+
+	before, err := os.Stat(cached)
+	if err != nil {
+		t.Fatalf("stat cached remux: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/video/hunt", nil)
+	req.SetPathValue("id", "hunt")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Web0S; Linux/SmartTV)")
+	req.Header.Set("Range", "bytes=0-3")
+	rec = httptest.NewRecorder()
+	s.VideoHandlerFunc().ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("range status = %d, want 206", rec.Code)
+	}
+	if rec.Body.Len() != 4 {
+		t.Fatalf("range body length = %d, want 4", rec.Body.Len())
+	}
+	after, err := os.Stat(cached)
+	if err != nil {
+		t.Fatalf("stat cached remux: %v", err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("second request rebuilt the cached remux")
+	}
 }
 
 func Test_store_StreamHandlerFunc(t *testing.T) {
